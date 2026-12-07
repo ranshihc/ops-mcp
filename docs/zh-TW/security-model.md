@@ -24,6 +24,13 @@
 - 使用 `https` 並檢查憑證；純 `http` 只接受 loopback 主機。私有 CA 用 `NODE_EXTRA_CA_CERTS` 指定。
 - 來源端必須關閉 Prometheus admin API；server 從不呼叫它。
 
+<a id="vmware-vcenter"></a>
+## vmware-vcenter
+
+- tool 只使用 container view 上的 property collector，以及事件與工作的歷史 collector（見 [accounts-and-permissions](accounts-and-permissions.md#vmware-vcenter)）；server 不呼叫任何會改變 vCenter 的方法。
+- 一律使用 `https` 並檢查憑證與主機名稱；私有 CA 放 `vcenter.caFile`。純 `http` 只接受 loopback 主機。
+- 事件只以固定欄位回傳，從不回傳訊息文字。工作的錯誤訊息會遮蔽並限制長度（`freeText`），也可以關掉。
+
 <a id="callers"></a>
 ## 呼叫端授權
 

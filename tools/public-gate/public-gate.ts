@@ -48,6 +48,15 @@ export function addedLines(patch: string): Array<{ path: string; line: number; t
   return out;
 }
 
+// Author and committer must be the expected name and noreply address. A pull request merged on the GitHub website is
+// committed by GitHub itself; that committer is accepted only on a merge commit (two or more parents) whose author is
+// still the expected name and address.
+export function identityOk(c: { an: string; ae: string; cn: string; ce: string; parents: string }, author: string, email: string): boolean {
+  if (c.an !== author || c.ae !== email) return false;
+  if (c.cn === author && c.ce === email) return true;
+  return c.parents.trim().split(/\s+/).filter(Boolean).length > 1 && c.cn === 'GitHub' && c.ce === 'noreply@github.com';
+}
+
 function gitleaks(args: string[]): boolean {
   const r = spawnSync('gitleaks', [...args, '--no-banner', '--redact', '--log-level', 'warn'], { encoding: 'utf8' });
   if (r.error) throw new Error('gitleaks is not installed or not on PATH');
@@ -90,8 +99,8 @@ function main(argv: string[]): number {
     const commits = git(base === 'root' ? ['rev-list', head] : ['rev-list', `${base}..${head}`]).split('\n').filter(Boolean);
     process.stdout.write(`commits: ${commits.length}\n`);
     for (const c of commits) {
-      const [an, ae, cn, ce] = git(['log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce', c]).trim().split('\0');
-      if (an !== opt['--author'] || cn !== opt['--author'] || ae !== opt['--email'] || ce !== opt['--email']) {
+      const [an = '', ae = '', cn = '', ce = '', parents = ''] = git(['log', '-1', '--format=%an%x00%ae%x00%cn%x00%ce%x00%P', c]).trim().split('\0');
+      if (!identityOk({ an, ae, cn, ce, parents }, opt['--author'], opt['--email'])) {
         process.stdout.write(`${c.slice(0, 12)}: author or committer is not the expected name and noreply address\n`);
         ok = false;
       }

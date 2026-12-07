@@ -38,3 +38,16 @@ test('public gate: added lines of a diff keep their file and line; the candidate
   assert.equal(candidateDigest(['a', 'b'], read).digest, candidateDigest(['a', 'b'], read).digest);
   assert.notEqual(candidateDigest(['a', 'b'], read).digest, candidateDigest(['a', 'c'], read).digest);
 });
+
+test('public gate: commit identity; the GitHub web-merge committer only on a merge commit by the expected author', async () => {
+  const { identityOk } = await import('../public-gate/public-gate.ts');
+  const me = { an: 'owner', ae: '1+owner@users.noreply.github.com' };
+  const ok = (c: Partial<{ an: string; ae: string; cn: string; ce: string; parents: string }>) =>
+    identityOk({ ...me, cn: me.an, ce: me.ae, parents: 'p1', ...c }, me.an, me.ae);
+  assert.equal(ok({}), true);
+  assert.equal(ok({ cn: 'GitHub', ce: 'noreply@github.com', parents: 'p1 p2' }), true);
+  assert.equal(ok({ cn: 'GitHub', ce: 'noreply@github.com', parents: 'p1' }), false);
+  assert.equal(ok({ cn: 'GitHub', ce: 'noreply@github.com', parents: 'p1 p2', an: 'someone' }), false);
+  assert.equal(ok({ cn: 'GitHub', ce: 'other@example.com', parents: 'p1 p2' }), false);
+  assert.equal(ok({ ae: 'other@example.com' }), false);
+});

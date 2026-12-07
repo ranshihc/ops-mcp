@@ -14,6 +14,13 @@ npm run check
 
 `npm run check` 會跑型別檢查、測試、文件成對檢查與通用的公開前掃描。
 
+Python 的部分（`shared-py`、`vmware-vcenter`）使用 Python 3.15 與 uv 0.13.13，所有版本都鎖在 `uv.lock`：
+
+```sh
+uv sync --frozen --all-packages
+uv run --frozen --no-sync pytest
+```
+
 <a id="postgresql"></a>
 ## PostgreSQL 整合測試
 
@@ -35,6 +42,18 @@ docker run --rm --network none -v "$PWD":/src:ro <image-with-postgresql-16-and-n
 ```sh
 docker run --rm --network none -v "$PWD":/src:ro -v <directory with prometheus and promtool>:/p:ro <node-26-image> sh /src/servers/prometheus-metrics/tests/run-real-prometheus.sh
 ```
+
+<a id="vcsim"></a>
+## vCenter 模擬器
+
+`servers/vmware-vcenter/tests/test_vcsim.py` 只在設定了 `OPS_MCP_VCSIM_URL` 時執行。它用 govmomi 的 vCenter 模擬器 vcsim，以及 govc 製造一段歷史（關機再開機、遷移、移除），再逐一詢問每個 tool，並確認透過 vcsim 那個什麼都能做的帳號呼叫每個 tool 之後，清冊、事件與工作都沒有改變。CI 的 `python` job 會這樣跑，vcsim 聽在測試容器的 loopback 上：
+
+```sh
+vcsim -l 127.0.0.1:8989 -tls=false -username u -password p -cluster 2 -host 2 -standalone-host 1 -vm 2 -ds 1 -api-version 7.0 &
+OPS_MCP_VCSIM_URL=http://127.0.0.1:8989 OPS_MCP_GOVC=govc uv run --frozen --no-sync pytest
+```
+
+vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的事件類型篩選會漏掉透過 govc 觸發的開機事件；它的 `VmMigratedEvent.host` 是來源主機（vCenter 給的是目的主機）；它的刪除工作指向 pyVmomi 讀不了的物件（tool 回 `source_shape`）。其餘行為用合成來源（`fake_source.py`）測試。
 
 <a id="data"></a>
 ## 測試資料

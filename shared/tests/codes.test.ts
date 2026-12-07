@@ -1,7 +1,8 @@
 // The reason-code list (schema/reason-codes.json) and the cursor schema stay in step with the sources.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { sep } from 'node:path';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { CursorCodec } from '../src/cursor.ts';
 
@@ -9,6 +10,12 @@ const root = new URL('../../', import.meta.url);
 const codes = JSON.parse(readFileSync(new URL('schema/reason-codes.json', root), 'utf8')) as Record<string, string[] | string>;
 const sources = ['shared/src/', 'servers/inventory-sql/src/', 'servers/prometheus-metrics/src/']
   .flatMap((d) => readdirSync(new URL(d, root)).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(d + f, root), 'utf8')))
+  .join('\n');
+// Python sources count as users of a listed code (shared-py/tests/test_codes.py checks that their codes are listed)
+const pySources = ['shared-py/src/ops_mcp_shared/', ...readdirSync(new URL('servers/', root)).map((s) => `servers/${s}/src/`)]
+  .filter((d) => existsSync(new URL(d, root)))
+  .flatMap((d) => readdirSync(new URL(d, root), { recursive: true, encoding: 'utf8' })
+    .filter((f) => f.endsWith('.py')).map((f) => readFileSync(new URL(d + f.split(sep).join('/'), root), 'utf8')))
   .join('\n');
 
 test('every reason code in the sources is listed under its status, and every listed code is used', () => {
@@ -20,7 +27,7 @@ test('every reason code in the sources is listed under its status, and every lis
   for (const [status, code] of used) assert.ok((codes[status] as string[] | undefined)?.includes(code), `${status}/${code} is not in schema/reason-codes.json`);
   for (const [status, list] of Object.entries(codes)) {
     if (status.startsWith('$')) continue;
-    for (const c of list as string[]) assert.ok(sources.includes(`'${c}'`), `${status}/${c} is listed but not used`);
+    for (const c of list as string[]) assert.ok(sources.includes(`'${c}'`) || pySources.includes(`'${c}'`), `${status}/${c} is listed but not used`);
   }
 });
 

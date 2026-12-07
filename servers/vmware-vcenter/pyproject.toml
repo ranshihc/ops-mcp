@@ -1,0 +1,19 @@
+[project]
+name = "ops-mcp-vmware-vcenter"
+version = "0.1.0"
+description = "ops-mcp vmware-vcenter: read-only MCP server for VMware vCenter (vim API through pyVmomi)."
+requires-python = ">=3.14"
+dependencies = [
+  "ops-mcp-shared",
+  "pyvmomi==9.1.2.0",
+]
+
+[project.scripts]
+ops-mcp-vmware-vcenter = "ops_mcp_vmware_vcenter.main:main"
+
+[tool.uv.sources]
+ops-mcp-shared = { workspace = true }
+
+[build-system]
+requires = ["uv_build==0.13.13"]
+build-backend = "uv_build"

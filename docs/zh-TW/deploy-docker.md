@@ -5,7 +5,7 @@
 <a id="images"></a>
 ## 映像
 
-每個 server 一個映像，`linux/amd64`，以非 root 使用者 `node` 執行。映像之後會發布為 `ghcr.io/ranshihc/ops-mcp-<server>`；第一個版本發布前請自己建置：
+每個 server 一個映像，`linux/amd64`，以 uid 1000 的非 root 使用者執行（Node 映像為 `node`，Python 映像為 `app`）。映像之後會發布為 `ghcr.io/ranshihc/ops-mcp-<server>`；第一個版本發布前請自己建置：
 
 ```sh
 docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t ops-mcp-inventory-sql .
@@ -30,6 +30,8 @@ docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t op
 | 游標金鑰 | 32 個以上的隨機位元組，任何文字編碼 | `common.cursorKeyFile` |
 | 資料庫密碼 | 唯讀角色的密碼 | `database.passwordFile` |
 | Prometheus token | 選用，給需要認證的代理 | `prometheus.bearerTokenFile` |
+| vCenter 使用者名稱 | 唯讀 vCenter 帳號的使用者 | `vcenter.userFile` |
+| vCenter 密碼 | 該帳號的密碼 | `vcenter.passwordFile` |
 
 產生呼叫端 token 與它的雜湊：
 
@@ -68,6 +70,19 @@ mkdir -p /srv/ops-mcp/audit && sudo chown 1000:1000 /srv/ops-mcp/audit && chmod 
   再在執行指令加上 `-v /srv/ops-mcp/audit:/audit`。
 - 私有 CA（Prometheus 走 https）：掛載 PEM 檔，並把 `NODE_EXTRA_CA_CERTS` 設成它的路徑。PostgreSQL 則用 `database.ssl.caFile`。
 - `examples/docker-compose.yml` 用同樣的檔案同時啟動階段 1 的兩個 server。
+- `vmware-vcenter` 也用同樣的方式啟動，另外掛 vCenter 使用者名稱與密碼檔：
+
+```sh
+docker run -d --name ops-mcp-vmware-vcenter --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8082:8080 \
+  -v /srv/ops-mcp/vmware-vcenter/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/vcenter-user:/run/secrets/ops-mcp-vcenter-user:ro \
+  -v /srv/ops-mcp/secrets/vcenter-password:/run/secrets/ops-mcp-vcenter-password:ro \
+  ops-mcp-vmware-vcenter
+```
+
+  vCenter 憑證由私有 CA 簽發時，把 CA 的 PEM 檔放在設定目錄，並設定 `vcenter.caFile`（例如 `/config/vcenter-ca.pem`）。
 
 <a id="same-host-http"></a>
 ## 同一台主機上以 http 連 Prometheus

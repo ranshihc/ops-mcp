@@ -14,6 +14,13 @@ npm run check
 
 `npm run check` runs the type check, the tests, the document-pair check and the generic publishing scan.
 
+The Python part (`shared-py`, `vmware-vcenter`) uses Python 3.15 and uv 0.13.13, with every version locked in `uv.lock`:
+
+```sh
+uv sync --frozen --all-packages
+uv run --frozen --no-sync pytest
+```
+
 <a id="postgresql"></a>
 ## PostgreSQL integration test
 
@@ -35,6 +42,18 @@ It loads `servers/inventory-sql/tests/fixture.sql` (synthetic data), creates a r
 ```sh
 docker run --rm --network none -v "$PWD":/src:ro -v <directory with prometheus and promtool>:/p:ro <node-26-image> sh /src/servers/prometheus-metrics/tests/run-real-prometheus.sh
 ```
+
+<a id="vcsim"></a>
+## vCenter simulator
+
+`servers/vmware-vcenter/tests/test_vcsim.py` runs only when `OPS_MCP_VCSIM_URL` is set. It uses vcsim, the vCenter simulator of govmomi, and govc to make a history (power cycle, migration, removal), asks every tool, and checks that a call of every tool through vcsim's all-powerful account changes neither the inventory nor the events nor the tasks. CI does this in the `python` job, with vcsim listening on the loopback of the test container:
+
+```sh
+vcsim -l 127.0.0.1:8989 -tls=false -username u -password p -cluster 2 -host 2 -standalone-host 1 -vm 2 -ds 1 -api-version 7.0 &
+OPS_MCP_VCSIM_URL=http://127.0.0.1:8989 OPS_MCP_GOVC=govc uv run --frozen --no-sync pytest
+```
+
+vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's event type filter leaves out power-on events raised through govc, its `VmMigratedEvent.host` is the source host (vCenter gives the destination), and its destroy task names an object pyVmomi cannot read (the tool answers `source_shape`). The rest of the behaviour is tested against a synthetic source (`fake_source.py`).
 
 <a id="data"></a>
 ## Test data

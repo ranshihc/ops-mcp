@@ -53,3 +53,31 @@ Every call runs in one `READ ONLY` transaction. Not given and never needed: `INS
 | `metric_stats` | one range query of the metric formula for one target; when it has no series, one instant query of the layer's presence formula | `query_range`, `query` | the target name |
 | `metric_rank` | instant queries: population count, presence count, top or bottom N (or threshold count and list), point counts of the listed targets | `query` | added to every query as a label matcher |
 | `target_list` | one instant query of the layer's presence formula, grouped by the target label | `query` | added to the query as a label matcher |
+
+<a id="vmware-vcenter"></a>
+## vmware-vcenter
+
+<a id="vmware-vcenter-account"></a>
+### vCenter account
+
+- A vCenter user (local or from a directory) with the built-in **Read-only** role, assigned on the vCenter root object with propagation to children. Read-only holds only `System.Anonymous`, `System.View` and `System.Read`; the server needs nothing more.
+- To keep part of the inventory away from the server, assign **No access** to the account on that part: the server then never sees it, whatever the caller scopes say.
+- Put the user name and the password each in its own file, named by `vcenter.userFile` and `vcenter.passwordFile`.
+
+<a id="vmware-vcenter-tools"></a>
+### Per tool
+
+Every call uses one session (`RetrieveServiceContent`, `Login`; `Logout` after `vcenter.idleLogoutSeconds` without calls or at shutdown). The inventory pass is `CreateContainerView`, `RetrievePropertiesEx` / `ContinueRetrievePropertiesEx` (or `CancelRetrievePropertiesEx` at the deadline) and `DestroyView`; it always reads clusters and hosts.
+
+| tool | operation | objects read | caller scope (`clusters`) |
+|---|---|---|---|
+| `resolve_vm` | inventory pass | clusters, hosts, VMs | the cluster of the VM's host |
+| `vm_state` | inventory pass | clusters, hosts, VMs | the cluster of the VM's host |
+| `vm_location` | inventory pass | clusters, hosts, VMs, datastores | the cluster of the VM's host; only datastores mounted on a host of the caller's clusters are named |
+| `host_state` | inventory pass | clusters, hosts, VMs | the cluster of the host |
+| `cluster_summary` | inventory pass | clusters, hosts, VMs | the cluster |
+| `datastore_usage` | inventory pass | clusters, hosts, datastores | the clusters of the hosts that mount the datastore |
+| `recent_vm_moves` | inventory pass; `CreateCollectorForEvents`, `RewindCollector`, `ReadNextEvents`, `DestroyCollector` | clusters, hosts (and VMs when `vm` is given); events of the move types | the cluster in the event, or the cluster the VM left |
+| `recent_tasks` | inventory pass; `CreateCollectorForTasks`, `RewindCollector`, `ReadNextTasks`, `DestroyCollector` | clusters, hosts (and VMs when `vm` is given); tasks | the cluster of the task's VM, host or cluster |
+
+Not given and never needed: any privilege beyond Read-only (power, migration, configuration, datastore browsing, console, guest operations, sessions of other users).

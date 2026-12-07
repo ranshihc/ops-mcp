@@ -1,0 +1,25 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "clusters": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["resolve_vm", "vm_state", "vm_location"], "scopes": { "clusters": ["web-*"] } }
+    ]
+  },
+  "vcenter": {
+    "url": "https://vcenter.example.local",
+    "userFile": "/run/secrets/ops-mcp-vcenter-user",
+    "passwordFile": "/run/secrets/ops-mcp-vcenter-password",
+    "timeoutMs": 15000,
+    "idleLogoutSeconds": 600
+  },
+  "events": { "maxWindowDays": 31, "maxRead": 2000, "pageSize": 500 },
+  "freeText": { "taskMessages": true, "maxBytes": 300 },
+  "maxPageRows": 200,
+  "toolTimeoutMs": 30000
+}

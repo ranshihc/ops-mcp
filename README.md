@@ -7,14 +7,15 @@ Read-only [MCP](https://modelcontextprotocol.io) servers for infrastructure oper
 <a id="status"></a>
 ## Status
 
-Work in progress. Stage 1 contains the shared library and two servers:
+Work in progress. Available so far: the shared libraries (TypeScript and Python) and three servers:
 
 | server | source | tools |
 |---|---|---|
 | `inventory-sql` | PostgreSQL views of an asset inventory | `resolve_asset`, `list_assets`, `count_assets`, `asset_relations`, `location_history`, `host_vm_history` |
 | `prometheus-metrics` | Prometheus HTTP API | `metric_stats`, `metric_rank`, `target_list` |
+| `vmware-vcenter` | VMware vCenter (vSphere API) | `resolve_vm`, `vm_state`, `vm_location`, `host_state`, `cluster_summary`, `datastore_usage`, `recent_vm_moves`, `recent_tasks` |
 
-Planned: `vmware-vcenter`, `nutanix-prism`, `hpe-ilo`, `windows-ad`, `elastic-logs`, `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
+Planned: `nutanix-prism`, `hpe-ilo`, `windows-ad`, `elastic-logs`, `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
 
 <a id="how-it-works"></a>
 ## How it works

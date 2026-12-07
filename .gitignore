@@ -6,3 +6,7 @@ node_modules/
 /secrets/
 /tmp/
 coverage/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
