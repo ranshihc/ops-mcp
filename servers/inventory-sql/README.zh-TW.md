@@ -1,0 +1,46 @@
+# inventory-sql
+
+[English](README.md) | 繁體中文
+
+查詢資產清冊（CMDB 或任何存在 PostgreSQL 的清冊）的 PostgreSQL view 的唯讀 MCP server。有哪些 view、欄位與歷史表，都寫在設定檔裡；程式只依設定組出 `SELECT` 敘述。
+
+<a id="tools"></a>
+## Tool
+
+| tool | 回答什麼 | 主要參數 |
+|---|---|---|
+| `resolve_asset` | 某個名稱、FQDN 或 IPv4 指的是清冊裡哪些資產 | `name_or_ip`、`view` |
+| `list_assets` | 某個 view 的紀錄，可篩選、排序、分頁 | `view`、`filters`、`fields`、`order_by`、`limit`、`cursor` |
+| `count_assets` | 符合的紀錄有幾筆，可依最多兩個欄位分組 | `view`、`filters`、`group_by` |
+| `asset_relations` | 某個對象在設定好的關聯裡的資料列 | `relation`、`name_or_ip` |
+| `location_history` | 某台 VM 在一段時間內登記在哪些宿主 | `vm`、`vm_key`、`window` |
+| `host_vm_history` | 某台宿主在一段時間內承載哪些 VM | `host`、`host_key`、`window` |
+
+篩選條件：`{ "field": ..., "op": "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte", "value": ... }`。時間窗：`{ "last": "7d" }` 或 `{ "start": ..., "end": ... }`，用帶時區的 ISO 8601。
+
+<a id="completeness"></a>
+## 完整性
+
+清冊是紀錄，不是即時的現況。每個結果都說明紀錄有多完整：有設定同步狀態表時（`views.<id>.sync`），看每個相關範圍最後一次完整同步是否在 `withinDays` 天內；沒有同步狀態時用 `declaredCompleteness`。超過 `freshness.staleDays` 沒確認的紀錄會被計數並回報。
+
+<a id="identity"></a>
+## 一台資產還是好幾台
+
+`resolve_asset` 依所有符合的紀錄（不只列出來的那些）計算背後有幾台不同的資產。不同 view 的紀錄，只有在兩個 view 都設定了 `identityField`（同一台機器在各 view 都有相同值的欄位，例如硬體 UUID；可以是隱藏欄位，值不會被回傳），而且值相同時，才算同一台。否則同一個名稱出現在兩個 view 就是 `ambiguous`，每個候選帶一個 `asset` 編號，讓使用者據以選擇。
+
+歷史類 tool 一次只回答一台 VM（或宿主）。名稱或位址依「什麼時候用過」找 VM：只採用在時間窗內用過它的 VM。有好幾台時，回 `ambiguous`（`multiple_assets`）並列出它們的 key。沒有任何一台在時間窗內用過、歷史只在其他時間有這個名稱或位址時，回 `ambiguous`（`matched_outside_window`），列出這些 VM 與各自使用的時段（`carriedPeriods`：只合併重疊或首尾相接的紀錄，所以任何間斷，即使很短，都分成兩段；最多列出最靠近時間窗的五段，取自最靠近時間窗的 200 筆匹配紀錄；`carriedPeriodsComplete` 表示是否已全部列出），讓使用者確認；再帶 `vm_key`（或 `host_key`）問一次。確定是哪台 VM 之後，答案包含這台 VM 的 key 在時間窗內的所有紀錄，連舊名稱、舊位址下的紀錄也算在內（改過名會寫在限制裡）。名稱在時間窗外被別台 VM 用過時，只會註明，不會混進答案。帶 `vm_key` 時，這個 key 必須曾經使用過所給的名稱或位址，否則回 `not_found`；只在時間窗外用過時，限制裡會寫明。
+
+<a id="history-coverage"></a>
+## 歷史的涵蓋範圍
+
+歷史答案的涵蓋範圍是針對被問的那台 VM 或宿主判斷，不是看整張表：時間窗早於歷史開始或晚於最後一次更新、早於這台 VM 的第一筆或晚於最後一筆紀錄，或它兩筆紀錄之間、時間窗起訖與最近一筆紀錄之間有超過 `history.maxGapHours`（預設 36 小時，對應每天取樣一次）的空檔時，就是 `partial`。完全沒有紀錄的 VM 回 `not_found`（`not_in_history`），這不代表它沒有在哪裡執行過。宿主也用它上面 VM 的紀錄依同樣方式判斷：歷史裡只有 VM 的紀錄，宿主上一段時間沒有任何 VM 也算空檔，因為在歷史裡，空的宿主和沒同步到的紀錄看起來一樣。宿主的答案一律是 `partial`：原因先說 VM 紀錄涵蓋了哪些時間，再說清單是這台宿主上有登錄的 VM，至於它承載過的 VM 是否都有登錄則無法得知，因為歷史沒有宿主的獨立同步或名冊證據。
+
+<a id="configuration"></a>
+## 設定
+
+見 `config.example.json`。主要區塊：`database`（連線、`passwordFile`、`ssl`）、`schema`、`views`、`relations`、`history`、`limits`，以及共用的 `common` 區塊。呼叫端範圍的種類：`views`（view id、relation id 與 `history`）。
+
+<a id="permissions"></a>
+## 權限
+
+只對設定的物件有 `SELECT`，並開啟 `default_transaction_read_only`。見 [accounts-and-permissions](../../docs/zh-TW/accounts-and-permissions.md)。

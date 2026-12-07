@@ -1,0 +1,97 @@
+# Deploy with Docker
+
+[繁體中文](../zh-TW/deploy-docker.md)
+
+<a id="images"></a>
+## Images
+
+One image per server, `linux/amd64`, running as the non-root user `node`. Images will be published as `ghcr.io/ranshihc/ops-mcp-<server>`; until the first release, build them yourself:
+
+```sh
+docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t ops-mcp-inventory-sql .
+```
+
+When pulling a published image, pin it by digest (`image@sha256:...`) and compare the digest with the release notes.
+
+<a id="configuration"></a>
+## Configuration
+
+- The container reads the JSON file named by `OPS_MCP_CONFIG` (default `/config/config.json`). Start from `servers/<server>/config.example.json`.
+- The `common` block is the same for every server: `listen`, `cursorKeyFile`, `cursorTtlSeconds`, `auditFile`, `maxResponseBytes`, `disabledTools`, `callers`.
+- An invalid configuration stops the server at start, printing the field paths that are wrong (not their values).
+
+<a id="secrets"></a>
+## Secrets
+
+Put each secret in its own file and mount the files read-only, for example as Docker secrets:
+
+| file | content | named by |
+|---|---|---|
+| cursor key | 32 or more random bytes, any text encoding | `common.cursorKeyFile` |
+| database password | the password of the read-only role | `database.passwordFile` |
+| Prometheus token | optional, for an authenticating proxy | `prometheus.bearerTokenFile` |
+
+Create a caller token and its hash:
+
+```sh
+token=$(openssl rand -base64 32); printf '%s' "$token" | sha256sum
+```
+
+Give the token to the caller's front end and put only the hash in `callers[].tokenSha256`.
+
+<a id="run"></a>
+## Run
+
+Every file the configuration names must exist in the container before the server starts: the configuration itself, `common.cursorKeyFile`, `database.passwordFile` and `database.ssl.caFile` (inventory-sql), `prometheus.bearerTokenFile` when set. A missing file stops the server at start with the name of the setting. The quick start in the README runs `prometheus-metrics`; `inventory-sql` adds the database password (the cursor key is made the same way):
+
+```sh
+mkdir -p /srv/ops-mcp/inventory-sql/config /srv/ops-mcp/secrets && chmod 700 /srv/ops-mcp/secrets
+cp servers/inventory-sql/config.example.json /srv/ops-mcp/inventory-sql/config/config.json
+printf '%s' '<password of the read-only role>' > /srv/ops-mcp/secrets/inventory-db-password
+chmod 644 /srv/ops-mcp/secrets/inventory-db-password
+docker run -d --name ops-mcp-inventory-sql --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8081:8080 \
+  -v /srv/ops-mcp/inventory-sql/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/inventory-db-password:/run/secrets/ops-mcp-inventory-db-password:ro \
+  ops-mcp-inventory-sql
+```
+
+- The service runs as `node` (uid 1000). Mounted files must be readable by it; mounting single files keeps the host directory closed to other users.
+- `database.ssl.caFile` in the example points into `/config`: put the CA of the database certificate there, or remove the setting when the certificate is from a public CA.
+- With `"auditFile": "-"` (the examples) audit lines go to the container log and no writable path is needed. To write an audit file instead, set `common.auditFile` (for example `/audit/inventory-sql.jsonl`) and mount a directory the service user may write:
+
+```sh
+mkdir -p /srv/ops-mcp/audit && sudo chown 1000:1000 /srv/ops-mcp/audit && chmod 700 /srv/ops-mcp/audit
+```
+
+  and add `-v /srv/ops-mcp/audit:/audit` to the run command.
+- For a private CA (Prometheus over https), mount the PEM file and set `NODE_EXTRA_CA_CERTS` to its path. For PostgreSQL, use `database.ssl.caFile`.
+- `examples/docker-compose.yml` runs both stage-1 servers with the same files.
+
+<a id="same-host-http"></a>
+## Prometheus over http on the same host
+
+Plain http is accepted only for a loopback address, and inside a container loopback is the container itself. A Prometheus that runs in a container on the same host and serves plain http can still be used: run the MCP server in the network of the Prometheus container (`--network container:<name>`). The two containers then share one network, and `http://127.0.0.1:9090` from the MCP server is that Prometheus. A container that joins another's network cannot publish ports, so the MCP port is published on the Prometheus container:
+
+```sh
+# the Prometheus container, with the MCP port published next to its own (keep its other options as they are)
+docker run -d --name prometheus -p 127.0.0.1:9090:9090 -p 127.0.0.1:8080:8080 prom/prometheus
+# the MCP server in its network; prometheus.url is http://127.0.0.1:9090
+docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/ops-mcp/config:/config:ro" \
+  -v "$PWD/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro" \
+  ops-mcp-prometheus-metrics
+```
+
+- Nothing else in the Prometheus container may listen on the MCP port (`common.listen.port`, 8080).
+- When the Prometheus container is recreated, recreate the MCP container too: it keeps the network of the old one.
+- Checked with Docker Engine 29 on Linux and Prometheus 3.16.0: `metric_stats` answered from the Prometheus container over `http://127.0.0.1:9090`.
+- A Prometheus that runs on the host itself, outside a container, is not covered: give it https with a certificate the MCP server can verify.
+
+<a id="health"></a>
+## Health and logs
+
+- `GET /healthz` answers without a token.
+- Audit lines go to `common.auditFile` (or standard error with `-`); program errors go to standard error with the `requestId`.

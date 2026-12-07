@@ -1,0 +1,46 @@
+# inventory-sql
+
+English | [繁體中文](README.zh-TW.md)
+
+Read-only MCP server over the PostgreSQL views of an asset inventory (a CMDB or any registry kept in PostgreSQL). Which views, columns and history tables exist is written in the configuration; the program only builds `SELECT` statements from it.
+
+<a id="tools"></a>
+## Tools
+
+| tool | answers | main parameters |
+|---|---|---|
+| `resolve_asset` | which registered assets a name, FQDN or IPv4 refers to | `name_or_ip`, `view` |
+| `list_assets` | records of one view, filtered, ordered, paged | `view`, `filters`, `fields`, `order_by`, `limit`, `cursor` |
+| `count_assets` | how many records match, optionally grouped by up to two fields | `view`, `filters`, `group_by` |
+| `asset_relations` | rows of a configured relation for one subject | `relation`, `name_or_ip` |
+| `location_history` | where a VM was registered during a window | `vm`, `vm_key`, `window` |
+| `host_vm_history` | which VMs a host carried during a window | `host`, `host_key`, `window` |
+
+Filters: `{ "field": ..., "op": "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte", "value": ... }`. Windows: `{ "last": "7d" }` or `{ "start": ..., "end": ... }` in ISO 8601 with a zone.
+
+<a id="completeness"></a>
+## Completeness
+
+An inventory is a record, not the live world. Each result says how complete the record is: from a configured sync-status table (`views.<id>.sync`: the last complete sync of every scope involved, within `withinDays`), or from `declaredCompleteness` when there is none. Records older than `freshness.staleDays` are counted and reported.
+
+<a id="identity"></a>
+## One asset or several
+
+`resolve_asset` counts the distinct assets behind every matching record, not only the listed ones. Records of different views are one asset only when both views set `identityField` (a column holding the same value for the same machine, for example a hardware UUID; it may be a hidden field, and its value is never returned) and the values agree. Otherwise a name found in two views is `ambiguous`, and each candidate carries an `asset` number to choose by.
+
+The history tools answer about one VM (or host). The name or address finds the VM by when it carried it: only a VM that carried it inside the window is taken. When several did, the answer is `ambiguous` (`multiple_assets`) and lists their keys. When none did and the history has the name or address only at other times, the answer is `ambiguous` (`matched_outside_window`) and lists the VMs with the periods in which each carried it (`carriedPeriods`: only records that overlap or touch are joined, so any break, even a short one, keeps two periods apart; at most the five nearest the window, read from the 200 matching records nearest it; `carriedPeriodsComplete` says whether that is all of them), so the user can confirm one; ask again with `vm_key` (or `host_key`). Once the VM is known, the answer holds every record of its key in the window, also those under an earlier name or address (a rename is mentioned in the limitations). A name used by another VM outside the window is mentioned, not mixed in. With `vm_key`, the key must have carried the given name or address at some time, otherwise the answer is `not_found`; when it carried it only outside the window, the limitations say so.
+
+<a id="history-coverage"></a>
+## History coverage
+
+The coverage of a history answer is judged for the asked VM or host, not for the whole table: `partial` when the window reaches before the history starts or after its last update, before the first or after the last record of that VM, or across a gap between its records, or between the window's start or end and its nearest record, longer than `history.maxGapHours` (36 hours by default, for a daily sample). A VM with no record at all is `not_found` (`not_in_history`), which says nothing about where it ran. A host is judged the same way over the records of its VMs: the history holds VM records only, so a time without any VM on the host is a gap, because an empty host and records that were not synced look the same there. A host's answer is always `partial`: the reason first says which time the VM records cover, then that the list holds the VMs recorded on the host, and whether every VM it carried was recorded is not known, because the history has no separate sync or roster evidence for hosts.
+
+<a id="configuration"></a>
+## Configuration
+
+See `config.example.json`. Main blocks: `database` (connection, `passwordFile`, `ssl`), `schema`, `views`, `relations`, `history`, `limits`, and the shared `common` block. Caller scope kind: `views` (view ids, relation ids and `history`).
+
+<a id="permissions"></a>
+## Permissions
+
+`SELECT` on the configured objects only, with `default_transaction_read_only` on. See [accounts-and-permissions](../../docs/en/accounts-and-permissions.md).

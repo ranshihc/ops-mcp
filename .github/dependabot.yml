@@ -1,0 +1,19 @@
+# Every version is pinned (lock file, image digests, action commit SHAs) and kept current by weekly update PRs.
+# An update PR goes through CI and is merged by the owner like any other PR.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      npm-all: { patterns: ['*'] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions-all: { patterns: ['*'] }
+  - package-ecosystem: docker
+    directories: [/servers/inventory-sql, /servers/prometheus-metrics]
+    schedule: { interval: weekly }
+    groups:
+      base-images: { patterns: ['*'] }

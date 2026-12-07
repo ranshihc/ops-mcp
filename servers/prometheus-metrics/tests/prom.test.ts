@@ -1,0 +1,269 @@
+// prometheus-metrics against a fake Prometheus (synthetic targets and values only).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { once } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { sha256Hex, toCaller } from '../../../shared/src/authz.ts';
+import type { CommonConfig } from '../../../shared/src/config.ts';
+import { makeRuntime, runTool, startServer, type ToolDef } from '../../../shared/src/server.ts';
+import type { ToolResult } from '../../../shared/src/result.ts';
+import { assertSchema, commonConfig, tempDir } from '../../../shared/tests/helpers.ts';
+import { promClient } from '../src/client.ts';
+import { promConfigSchema, type PromConfig } from '../src/config.ts';
+import { escRe, escStr, grid, seriesStats } from '../src/promql.ts';
+import { promTools } from '../src/tools.ts';
+import { startFake, T0, type Fake } from './fake-prometheus.ts';
+
+const TOKEN_OPS = 'test-token-ops-0123456789abcdef';
+const TOKEN_WEB = 'test-token-web-0123456789abcdef';
+const TOKEN_NONE = 'test-token-none-0123456789abcdef';
+const PROM_TOKEN = 'test-prom-token-not-real';
+const HOUR = { start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z' };
+
+function setup(fake: Fake, over: Partial<PromConfig> = {}, prom: Partial<PromConfig['prometheus']> = {}) {
+  const dir = tempDir();
+  const tokenFile = join(dir, 'prom-token');
+  writeFileSync(tokenFile, PROM_TOKEN);
+  const common: CommonConfig = commonConfig(dir, {
+    callers: [
+      { name: 'ops', tokenSha256: sha256Hex(TOKEN_OPS), tools: ['*'], scopes: { targets: ['*'] } },
+      { name: 'web-team', tokenSha256: sha256Hex(TOKEN_WEB), tools: ['metric_stats', 'target_list'], scopes: { targets: ['web-*'] } },
+      { name: 'no-scope', tokenSha256: sha256Hex(TOKEN_NONE), tools: ['*'], scopes: {} },
+    ],
+  });
+  const cfg = promConfigSchema.parse({
+    common,
+    prometheus: { url: fake.url + '/', bearerTokenFile: tokenFile, ...prom },
+    layers: {
+      host: { description: 'physical and virtual hosts seen by the node exporter', label: 'instance', presence: 'up{job="node",{{sel}}}' },
+      vm: { description: 'virtual machines seen by the hypervisor exporter', label: 'vm', presence: 'vm_up{{{sel}}}' },
+    },
+    metrics: {
+      cpu: { description: 'CPU busy', unit: '%', formulas: { host: 'cpu_idle{{{sel}}}', vm: 'cpu_idle{{{sel}}}' } },
+      mem: { description: 'memory used', unit: '%', formulas: { host: 'mem_used{{{sel}}}' } },
+      disk: { description: 'disk used', unit: '%', formulas: { host: 'disk_used{{{sel}}}' }, perTarget: 'max' },
+    },
+    ...over,
+  });
+  const rt = makeRuntime(common);
+  const tools = Object.fromEntries(promTools(cfg, promClient(cfg)).map((t) => [t.name, t])) as Record<string, ToolDef>;
+  const call = async (name: string, args: Record<string, unknown>, who = 0): Promise<ToolResult> => {
+    const r = await runTool(tools[name]!, args, toCaller(common.callers[who]!), common, rt);
+    assertSchema(r);
+    assert.ok(!JSON.stringify(r).includes(PROM_TOKEN), 'the Prometheus token never appears in a result');
+    return r;
+  };
+  return { cfg, common, call };
+}
+
+const f = (r: ToolResult, i = 0) => r.facts[i] as Record<string, unknown>;
+
+test('promql helpers: escaping, grid, series statistics', () => {
+  assert.equal(escRe('a.b*(c)'), 'a\\.b\\*\\(c\\)');
+  assert.equal(escStr('x"y\\z'), 'x\\"y\\\\z');
+  const g = grid(T0 + 10_000, T0 + 3_600_000, 60_000);
+  assert.equal(g.g0, T0 + 60_000); assert.equal(g.gL, T0 + 3_540_000); assert.equal(g.n, 59);
+  const s = seriesStats([[(T0 + 60_000) / 1000, '1'], [(T0 + 90_000) / 1000, '9'], [(T0 + 120_000) / 1000, 'NaN'], [(T0 + 180_000) / 1000, '3']], g);
+  assert.deepEqual([s.valid, s.offGrid, s.invalid, s.max, s.last], [2, 1, 1, 3, null]);
+});
+
+test('config: https required except for a loopback host', () => {
+  const dir = tempDir();
+  const base = {
+    common: commonConfig(dir),
+    layers: { host: { description: 'hosts', label: 'instance', presence: 'up{{{sel}}}' } },
+    metrics: { cpu: { description: 'cpu', unit: '%', formulas: { host: 'cpu{{{sel}}}' } } },
+  };
+  const ok = (url: string) => promConfigSchema.safeParse({ ...base, prometheus: { url } }).success;
+  assert.equal(ok('https://prometheus.example.local:9090'), true);
+  assert.equal(ok('http://prometheus.example.local:9090'), false);
+  assert.equal(ok('http://127.0.0.1:9090'), true);
+  assert.equal(ok('ftp://prometheus.example.local'), false);
+  assert.equal(promConfigSchema.safeParse({ ...base, prometheus: { url: 'https://p.example.local' }, metrics: { cpu: { description: 'c', unit: '%', formulas: { nope: 'x{{{sel}}}' } } } }).success, false);
+  assert.equal(promConfigSchema.safeParse({ ...base, prometheus: { url: 'https://p.example.local' }, metrics: { cpu: { description: 'c', unit: '%', formulas: { host: 'cpu_without_placeholder' } } } }).success, false);
+});
+
+test('prometheus-metrics tools against a fake Prometheus', async (t) => {
+  const fake = await startFake();
+  try {
+    const { call } = setup(fake);
+
+    await t.test('metric_stats: values, grid, token, coverage', async () => {
+      fake.queries.length = 0;
+      const r = await call('metric_stats', { target: 'WEB-01', metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(r.status, 'ok');
+      assert.deepEqual([f(r).avg, f(r).max, f(r).min, f(r).last, f(r).validSteps, f(r).expectedSteps], [50.67, 90, 50, 50, 60, 60]);
+      assert.equal(f(r).maxTime, '2026-01-01T00:30:00.000Z');
+      assert.equal(f(r).target, 'web-01');
+      assert.equal(r.coverage.source, 'full');
+      assert.equal(r.count.precision, 'not_applicable');
+      const q = fake.queries[0]!;
+      assert.equal(q.path, '/api/v1/query_range');
+      assert.deepEqual([Number(q.params.start) * 1000, Number(q.params.end) * 1000, q.params.step], [T0, T0 + 59 * 60_000, '60s']);
+      assert.equal(q.auth, 'Bearer ' + PROM_TOKEN);
+      const gaps = await call('metric_stats', { target: 'db-01', metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(gaps.status, 'partial'); assert.equal(f(gaps).validSteps, 30); assert.equal(f(gaps).last, null);
+      const one = await call('metric_stats', { target: 'web-02', metric: 'mem', window: HOUR });
+      assert.equal(f(one).avg, 80);
+    });
+
+    await t.test('metric_stats: not found, no data, ambiguous, injection', async () => {
+      const ghost = await call('metric_stats', { target: 'ghost-01', metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(ghost.status, 'not_found'); assert.equal(ghost.reason?.code, 'unknown_target');
+      const idle = await call('metric_stats', { target: 'idle-01', metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(idle.status, 'not_found'); assert.equal(idle.reason?.code, 'no_data');
+      const amb = await call('metric_stats', { target: 'app-1', metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(amb.status, 'ambiguous'); assert.equal(amb.facts.length, 2);
+      fake.queries.length = 0;
+      const evil = 'web-01"} or vector(1) #';
+      const inj = await call('metric_stats', { target: evil, metric: 'cpu', layer: 'host', window: HOUR });
+      assert.equal(inj.status, 'not_found');
+      for (const q of fake.queries) {
+        const outside = q.params.query!.replace(/=~"(?:[^"\\]|\\.)*"/g, '=~""');
+        assert.ok(!outside.includes('vector(1)'), 'the value stayed inside its matcher: ' + q.params.query);
+      }
+    });
+
+    await t.test('metric_rank: top N, threshold, coverage of unranked targets', async () => {
+      const top = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, top_n: 3 });
+      assert.deepEqual(top.facts.map((x) => x.target), ['db-01', 'web-01', 'web-02']);
+      assert.deepEqual(top.facts.map((x) => x.avg), [70, 50.67, 20]);
+      assert.equal(top.count.value, 5);
+      assert.equal(top.status, 'partial');
+      assert.ok(top.coverage.reason?.includes('1 of 6 targets'));
+      assert.equal(f(top).validSteps, 30);
+      const low = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, top_n: 2, order: 'asc', stat: 'max' });
+      assert.deepEqual(low.facts.map((x) => x.target), ['app-1', 'APP-1']);
+      const thr = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, threshold: 15 });
+      assert.equal(thr.count.value, 3); assert.equal(thr.facts.length, 3);
+      assert.equal(thr.coverage.truncated.byRows, false);
+      const none = await call('metric_rank', { metric: 'mem', window: HOUR, threshold: 1000 });
+      assert.equal(none.count.value, 0); assert.equal(none.facts.length, 0);
+      assert.equal(none.coverage.truncated.byRows, false);
+    });
+
+    await t.test('metric_rank: several series per target count as one target; gaps of unlisted targets still show', async () => {
+      // web-01 has two disks (30 and 95), web-02 one (60), db-01 one with data at every other step only
+      const top = await call('metric_rank', { metric: 'disk', layer: 'host', window: HOUR, top_n: 1, stat: 'max' });
+      assert.deepEqual(top.facts.map((x) => [x.target, x.max, x.validSteps]), [['web-01', 95, 60]]);
+      assert.equal(top.count.value, 3, 'targets, not series');
+      assert.equal(top.count.unit, 'targets');
+      assert.equal(top.status, 'partial', 'db-01 is not listed, but its missing steps are reported');
+      assert.match(top.coverage.reason!, /1 of 3 targets with data have it at fewer than 60 steps/);
+      assert.ok(top.limitations.some((l) => l.includes('combined with max')));
+      const all = await call('metric_rank', { metric: 'disk', layer: 'host', window: HOUR, top_n: 10, stat: 'max' });
+      assert.deepEqual(all.facts.map((x) => x.target), ['web-01', 'web-02', 'db-01']);
+      const thr = await call('metric_rank', { metric: 'disk', layer: 'host', window: HOUR, stat: 'max', threshold: 40 });
+      assert.equal(thr.count.value, 3); assert.deepEqual(thr.facts.map((x) => x.target), ['web-01', 'web-02', 'db-01']);
+      const zero = await call('metric_rank', { metric: 'disk', layer: 'host', window: HOUR, stat: 'max', threshold: 99 });
+      assert.equal(zero.count.value, 0); assert.equal(zero.count.precision, 'exact'); assert.equal(zero.facts.length, 0);
+      assert.equal(zero.status, 'partial', 'no match, but the population had gaps: not a complete "none"');
+      // a formula that already gives one series per target, with every target complete: full coverage
+      const { call: callWeb } = setup(fake);
+      const web = await callWeb('metric_rank', { metric: 'mem', window: HOUR, top_n: 5 });
+      assert.equal(web.count.value, 2);
+    });
+
+    await t.test('metric_rank: the roster and the targets with data are compared as sets, not totals', async () => {
+      // layer vm knows vm-a and vm-b; cpu has data for vm-a and vm-c, both complete: two and two, but not the same two
+      const r = await call('metric_rank', { metric: 'cpu', layer: 'vm', window: HOUR, top_n: 5 });
+      assert.deepEqual(r.facts.map((x) => x.target), ['vm-c', 'vm-a']);
+      assert.equal(r.count.value, 2); assert.equal(r.status, 'partial');
+      assert.match(r.coverage.reason!, /1 of 2 targets known in layer vm had no cpu data/);
+      assert.match(r.coverage.reason!, /1 of 2 targets with cpu data are not known in layer vm/);
+    });
+
+    await t.test('target_list', async () => {
+      const all = await call('target_list', { layer: 'host' });
+      assert.equal(all.count.value, 6); assert.equal(all.status, 'ok');
+      const some = await call('target_list', { layer: 'host', contains: 'WEB' });
+      assert.deepEqual(some.facts.map((x) => x.target), ['web-01', 'web-02']);
+      const vm = await call('target_list', { layer: 'vm' });
+      assert.deepEqual(vm.facts, [{ target: 'vm-a' }, { target: 'vm-b' }]);
+    });
+
+    await t.test('scope: out-of-scope target, scoped ranking and list, no scope at all', async () => {
+      const denied = await call('metric_stats', { target: 'db-01', metric: 'cpu', layer: 'host', window: HOUR }, 1);
+      assert.equal(denied.status, 'denied'); assert.equal(denied.reason?.code, 'scope_not_granted');
+      const list = await call('target_list', { layer: 'host' }, 1);
+      assert.deepEqual(list.facts.map((x) => x.target), ['web-01', 'web-02']);
+      const tool = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR }, 1);
+      assert.equal(tool.status, 'denied'); assert.equal(tool.reason?.code, 'tool_not_granted');
+      const { call: callSmall } = setup(fake, { maxSeries: 1 });
+      const capped = await callSmall('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, threshold: 15 });
+      assert.equal(capped.count.value, 3); assert.equal(capped.facts.length, 1); assert.equal(capped.status, 'partial');
+      const nothing = await call('target_list', { layer: 'host' }, 2);
+      assert.equal(nothing.status, 'denied');
+    });
+
+    await t.test('invalid parameters', async () => {
+      const codes = async (args: Record<string, unknown>, name = 'metric_stats') => (await call(name, args)).reason?.code;
+      assert.equal(await codes({ target: 'web-01', metric: 'nope', layer: 'host', window: HOUR }), 'invalid_enum');
+      assert.equal(await codes({ target: 'web-01', metric: 'cpu', window: HOUR }), 'layer_required');
+      assert.equal(await codes({ target: 'web-01', metric: 'mem', layer: 'vm', window: HOUR }), 'metric_not_in_layer');
+      assert.equal(await codes({ target: 'web-01', metric: 'cpu', layer: 'host', window: { last: '40d' } }), 'window_too_long');
+      assert.equal(await codes({ target: 'web-01', metric: 'cpu', layer: 'host', window: { start: '2026-01-01T00:00:10Z', end: '2026-01-01T00:00:50Z' } }), 'window_too_short');
+      assert.equal(await codes({ target: 'web-01\u0000', metric: 'cpu', layer: 'host', window: HOUR }), 'invalid_text');
+      assert.equal(await codes({ metric: 'cpu', layer: 'host', window: HOUR, top_n: 51 }, 'metric_rank'), 'out_of_range');
+    });
+
+    await t.test('source failures become failed results without source text', async () => {
+      const expect: Array<[Fake['mode'], string]> = [
+        ['bad_data', 'source_error'], ['prom_timeout', 'timeout'], ['html', 'source_error'], ['redirect', 'source_unreachable'],
+        ['big', 'source_response_too_large'], ['auth', 'source_permission_denied'], ['wrong_type', 'source_shape'],
+      ];
+      const { call: callSmall } = setup(fake, {}, { maxResponseBytes: 10_000 });
+      for (const [mode, code] of expect) {
+        fake.mode = mode;
+        const r = await callSmall('target_list', { layer: 'host' });
+        assert.equal(r.status, 'failed', mode); assert.equal(r.reason?.code, code, mode);
+        assert.ok(!JSON.stringify(r).includes('secret-looking'), mode);
+      }
+      fake.mode = 'slow';
+      const { call: callSlow } = setup(fake, {}, { timeoutMs: 500 });
+      const slow = await callSlow('target_list', { layer: 'host' });
+      assert.equal(slow.reason?.code, 'timeout');
+      fake.mode = 'normal';
+    });
+  } finally {
+    await fake.close();
+  }
+});
+
+test('prometheus-metrics over HTTP: per-caller tool list and refusals', async () => {
+  const fake = await startFake();
+  const { cfg, common } = setup(fake);
+  const http = startServer({ name: 'ops-mcp-prometheus-metrics', version: '0.0.0', common, tools: promTools(cfg, promClient(cfg)) });
+  await once(http, 'listening');
+  const base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+  const connect = async (token: string) => {
+    const c = new Client({ name: 'test', version: '0' });
+    await c.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers: { authorization: 'Bearer ' + token } } }));
+    return c;
+  };
+  try {
+    assert.equal((await fetch(base + '/mcp', { method: 'POST', body: '{}' })).status, 401);
+    const web = await connect(TOKEN_WEB);
+    assert.deepEqual((await web.listTools()).tools.map((x) => x.name).sort(), ['metric_stats', 'target_list']);
+    assert.equal((await web.callTool({ name: 'metric_rank', arguments: { metric: 'cpu', window: HOUR } })).isError, true);
+    const out = await web.callTool({ name: 'metric_stats', arguments: { target: 'db-01', metric: 'cpu', layer: 'host', window: HOUR } });
+    assert.equal((out.structuredContent as ToolResult).status, 'denied');
+    const ok = await web.callTool({ name: 'metric_stats', arguments: { target: 'web-02', metric: 'cpu', layer: 'host', window: HOUR } });
+    assertSchema(ok.structuredContent);
+    assert.equal((ok.structuredContent as ToolResult).status, 'ok');
+    await web.close();
+  } finally {
+    http.close();
+    await fake.close();
+  }
+});
+
+test('config.example.json is a valid configuration', async () => {
+  const { readFileSync } = await import('node:fs');
+  const r = promConfigSchema.safeParse(JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8')));
+  assert.equal(r.success, true, JSON.stringify(r.error?.issues));
+});

@@ -1,0 +1,14 @@
+{
+  "description": "Example questions for the stage-1 servers with the tool a model is expected to call first. Names refer to the example configurations.",
+  "questions": [
+    { "en": "Which machine is 192.0.2.15?", "zh-TW": "192.0.2.15 是哪一台？", "server": "inventory-sql", "tool": "resolve_asset", "args": { "name_or_ip": "192.0.2.15" } },
+    { "en": "How many VMs are powered off, by cluster?", "zh-TW": "各叢集有幾台 VM 是關機的？", "server": "inventory-sql", "tool": "count_assets", "args": { "view": "vms", "filters": [{ "field": "power_state", "op": "eq", "value": "off" }], "group_by": ["cluster"] } },
+    { "en": "List the VMs with 8 or more vCPUs.", "zh-TW": "列出 vCPU 8 顆以上的 VM。", "server": "inventory-sql", "tool": "list_assets", "args": { "view": "vms", "filters": [{ "field": "cpu", "op": "gte", "value": 8 }] } },
+    { "en": "Which hosts did web-01 run on last week?", "zh-TW": "web-01 上週跑在哪些宿主上？", "server": "inventory-sql", "tool": "location_history", "args": { "vm": "web-01", "window": { "last": "7d" } } },
+    { "en": "What is the management controller address of esx-01?", "zh-TW": "esx-01 的管理介面位址是什麼？", "server": "inventory-sql", "tool": "asset_relations", "args": { "relation": "host_bmc", "name_or_ip": "esx-01" } },
+    { "en": "How busy was the CPU of web-01 in the last 24 hours, and when was the peak?", "zh-TW": "web-01 過去 24 小時 CPU 多忙？尖峰在什麼時候？", "server": "prometheus-metrics", "tool": "metric_stats", "args": { "target": "web-01", "metric": "cpu", "layer": "host", "window": { "last": "24h" } } },
+    { "en": "Top 5 hosts by memory use this week.", "zh-TW": "這週記憶體用量最高的 5 台主機。", "server": "prometheus-metrics", "tool": "metric_rank", "args": { "metric": "memory", "layer": "host", "window": { "last": "7d" }, "top_n": 5 } },
+    { "en": "Which hosts went above 90% CPU in the last 6 hours?", "zh-TW": "過去 6 小時有哪些主機 CPU 超過 90%？", "server": "prometheus-metrics", "tool": "metric_rank", "args": { "metric": "cpu", "layer": "host", "window": { "last": "6h" }, "stat": "max", "threshold": 90 } },
+    { "en": "Which web servers are monitored?", "zh-TW": "有哪些 web 主機在監控中？", "server": "prometheus-metrics", "tool": "target_list", "args": { "layer": "host", "contains": "web" } }
+  ]
+}

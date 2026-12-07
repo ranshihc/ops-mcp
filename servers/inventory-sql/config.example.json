@@ -1,0 +1,72 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "views": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["resolve_asset", "list_assets", "count_assets"], "scopes": { "views": ["vms"] } }
+    ]
+  },
+  "database": {
+    "host": "inventory-db.example.local",
+    "port": 5432,
+    "database": "inventory",
+    "user": "ops_mcp_ro",
+    "passwordFile": "/run/secrets/ops-mcp-inventory-db-password",
+    "ssl": { "mode": "verify-full", "caFile": "/config/inventory-db-ca.pem" },
+    "poolSize": 4
+  },
+  "schema": "inv",
+  "views": {
+    "vms": {
+      "object": "v_vms",
+      "label": "Virtual machines",
+      "key": "vm_id",
+      "fields": { "vm_id": "string", "vm_name": "string", "ip": "ip", "power_state": "string", "cluster": "string", "cpu": "number", "last_seen": "date", "scope": "string" },
+      "hiddenFields": ["scope"],
+      "nameFields": ["vm_name"],
+      "ipFields": ["ip"],
+      "freshness": { "field": "last_seen", "staleDays": 3 },
+      "sync": { "object": "sync_status", "rowScopeField": "scope", "scopeField": "scope", "stateField": "last_state", "successValue": "success", "completedAtField": "last_complete_at", "activeField": "active", "withinDays": 3 }
+    },
+    "hosts": {
+      "object": "v_hosts",
+      "label": "Hosts",
+      "key": "host_id",
+      "fields": { "host_id": "string", "hostname": "string", "mgmt_ip": "ip", "platform": "string", "last_seen": "date" },
+      "nameFields": ["hostname"],
+      "ipFields": ["mgmt_ip"],
+      "declaredCompleteness": "unknown",
+      "completenessNote": "hosts are entered by hand; the list may miss new hosts"
+    }
+  },
+  "relations": {
+    "host_bmc": {
+      "object": "host_bmc",
+      "label": "Host management controllers",
+      "key": "bmc_ip",
+      "fields": { "host_id": "string", "hostname": "string", "bmc_ip": "ip" },
+      "subjectNameFields": ["hostname"],
+      "subjectIpFields": ["bmc_ip"],
+      "rule": "one row per host and controller address"
+    }
+  },
+  "history": {
+    "object": "vm_host_history",
+    "label": "Daily VM placement history",
+    "guestKeyField": "vm_id",
+    "guestNameFields": ["vm_name"],
+    "guestIpFields": ["vm_ip"],
+    "hostKeyField": "host_id",
+    "hostNameFields": ["host_name"],
+    "fromField": "first_seen_at",
+    "toField": "last_seen_at",
+    "maxDays": 400,
+    "basis": "sampled once a day; a move and back within a day is not seen"
+  },
+  "limits": { "defaultRows": 20, "maxRows": 200, "maxFilters": 5, "maxIn": 20, "maxResolveRows": 20, "maxGroups": 50, "statementTimeoutMs": 8000, "toolTimeoutMs": 15000 }
+}

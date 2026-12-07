@@ -1,0 +1,109 @@
+# Checks for every pull request and every push to main. CI logs are public: no step prints configuration or data.
+# This is the second line of the publishing checks; the author runs the full checks (with the private name list) before push.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check:docs
+      - run: npm run check:generic
+
+  postgresql:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+        env:
+          POSTGRES_PASSWORD: ci-only-not-secret
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts
+      - run: node --test servers/inventory-sql/tests/pg.test.ts
+        env:
+          PGTEST_HOST: 127.0.0.1
+          PGTEST_ADMIN_USER: postgres
+          PGTEST_ADMIN_PASSWORD: ci-only-not-secret
+
+  # the prometheus-metrics questions asked of a real Prometheus loaded with the synthetic samples of the fake
+  prometheus:
+    runs-on: ubuntu-24.04
+    env:
+      PROM_IMAGE: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts
+      - name: load the synthetic samples
+        run: |
+          mkdir -p "$RUNNER_TEMP/prom"
+          node servers/prometheus-metrics/tests/make-openmetrics.ts "$RUNNER_TEMP/prom/data.om"
+          printf 'global: {}\n' > "$RUNNER_TEMP/prom/prometheus.yml"
+          docker run --rm -u "$(id -u):$(id -g)" -v "$RUNNER_TEMP/prom:/d" --entrypoint promtool "$PROM_IMAGE" \
+            tsdb create-blocks-from openmetrics /d/data.om /d/tsdb
+      - name: start Prometheus (loopback only)
+        run: |
+          docker run -d --name prom -u "$(id -u):$(id -g)" -p 127.0.0.1:9090:9090 -v "$RUNNER_TEMP/prom:/d" "$PROM_IMAGE" \
+            --config.file=/d/prometheus.yml --storage.tsdb.path=/d/tsdb --storage.tsdb.retention.time=100y --query.lookback-delta=30s
+          for i in $(seq 60); do curl -fs http://127.0.0.1:9090/-/ready && exit 0; sleep 1; done
+          docker logs prom | tail -20; exit 1
+      - run: node --test servers/prometheus-metrics/tests/real-prometheus.test.ts
+        env:
+          PROMTEST_URL: http://127.0.0.1:9090
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+          GITLEAKS_ENABLE_SUMMARY: false
+
+  images:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        server: [inventory-sql, prometheus-metrics]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build (not pushed)
+        run: docker build -f servers/${{ matrix.server }}/Dockerfile -t ops-mcp-${{ matrix.server }}:ci .
+      - name: runs as non-root
+        run: test "$(docker run --rm --entrypoint id ops-mcp-${{ matrix.server }}:ci -u)" != "0"

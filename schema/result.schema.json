@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ranshihc/ops-mcp/schema/result.schema.json",
+  "title": "ops-mcp tool result",
+  "description": "Every ops-mcp tool returns exactly one object of this shape (TypeScript and Python servers alike).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["requestId", "status", "facts", "count", "coverage", "time", "limitations", "source", "nextCursor"],
+  "properties": {
+    "requestId": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["ok", "partial", "failed", "not_found", "ambiguous", "denied", "unsupported", "invalid_param"] },
+    "reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "message": { "type": "string" }
+      }
+    },
+    "facts": { "type": "array", "items": { "type": "object" } },
+    "count": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "precision"],
+      "properties": {
+        "value": { "type": ["integer", "null"], "minimum": 0 },
+        "precision": { "enum": ["exact", "lower_bound", "unknown", "not_applicable"] },
+        "unit": { "type": "string" },
+        "population": { "type": "string" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "truncated"],
+      "properties": {
+        "source": { "enum": ["full", "partial", "unknown"] },
+        "reason": { "type": "string" },
+        "targets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["asked", "queried", "failed", "notAttempted"],
+          "properties": {
+            "asked": { "type": "integer", "minimum": 0 },
+            "queried": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "notAttempted": { "type": "integer", "minimum": 0 },
+            "items": { "type": "array", "items": { "type": "object" } }
+          }
+        },
+        "truncated": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["byRows", "byBytes", "byTime", "byPages"],
+          "properties": {
+            "byRows": { "type": "boolean" },
+            "byBytes": { "type": "boolean" },
+            "byTime": { "type": "boolean" },
+            "byPages": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["snapshot", "window", "none"] },
+        "observedAt": { "type": ["string", "null"] },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requested", "effective"],
+          "properties": {
+            "requested": { "$ref": "#/$defs/span" },
+            "effective": { "$ref": "#/$defs/span" },
+            "timezone": { "type": "string" }
+          }
+        },
+        "dataRange": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "first": { "type": ["string", "null"] },
+            "last": { "type": ["string", "null"] }
+          }
+        },
+        "sourceFreshness": { "type": ["string", "null"] }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system", "queriedAt"],
+      "properties": {
+        "system": { "type": "string" },
+        "api": { "type": "string" },
+        "queriedAt": { "type": "string" }
+      }
+    },
+    "nextCursor": { "type": ["string", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "enum": ["failed", "denied", "unsupported", "invalid_param", "not_found", "ambiguous"] } } },
+      "then": { "required": ["reason"] }
+    },
+    {
+      "if": { "properties": { "count": { "properties": { "precision": { "enum": ["unknown", "not_applicable"] } } } } },
+      "then": { "properties": { "count": { "properties": { "value": { "type": "null" } } } } }
+    }
+  ],
+  "$defs": {
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "type": "string" },
+        "end": { "type": "string" }
+      }
+    }
+  }
+}

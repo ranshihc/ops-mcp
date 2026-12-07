@@ -1,0 +1,58 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "targets": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["metric_stats", "target_list"], "scopes": { "targets": ["web-*"] } }
+    ]
+  },
+  "prometheus": {
+    "url": "https://prometheus.example.local:9090",
+    "timeoutMs": 15000,
+    "maxResponseBytes": 20000000
+  },
+  "layers": {
+    "host": {
+      "description": "Linux and Windows hosts with a node exporter",
+      "label": "instance",
+      "presence": "up{job=\"node\",{{sel}}}"
+    },
+    "vm": {
+      "description": "virtual machines seen by the hypervisor exporter",
+      "label": "vm",
+      "presence": "vm_info{{{sel}}}"
+    }
+  },
+  "metrics": {
+    "cpu": {
+      "description": "CPU busy",
+      "unit": "%",
+      "formulas": {
+        "host": "100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\",{{sel}}}[5m])))",
+        "vm": "avg by (vm) (vm_cpu_usage_percent{{{sel}}})"
+      }
+    },
+    "memory": {
+      "description": "memory used",
+      "unit": "%",
+      "formulas": {
+        "host": "100 * (1 - node_memory_MemAvailable_bytes{{{sel}}} / node_memory_MemTotal_bytes{{{sel}}})"
+      }
+    }
+  },
+  "steps": [
+    { "maxMs": 21600000, "stepMs": 60000 },
+    { "maxMs": 172800000, "stepMs": 300000 },
+    { "maxMs": 691200000, "stepMs": 900000 }
+  ],
+  "overStepMs": 3600000,
+  "maxWindowDays": 31,
+  "maxTopN": 50,
+  "maxSeries": 500,
+  "toolTimeoutMs": 30000
+}

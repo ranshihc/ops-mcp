@@ -1,0 +1,7 @@
+# Deny everything, then allow only what the images need (plan: build context is explicit).
+*
+!package.json
+!package-lock.json
+!shared/src/**
+!servers/inventory-sql/src/**
+!servers/prometheus-metrics/src/**
