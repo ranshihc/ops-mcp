@@ -1,0 +1,7 @@
+# Example private name list for tools/scan-internal-names/scan.ts --list and tools/public-gate/public-gate.ts --list.
+# Keep your real list outside this repository. One term per line, matched as a case-insensitive substring.
+your-company
+corp.example.internal
+db-prod-
+10.99.
+your.name

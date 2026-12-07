@@ -1,0 +1,29 @@
+{
+  "name": "ops-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "Read-only MCP servers for infrastructure operations (view only; see README for terms).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"shared/tests/*.test.ts\" \"servers/*/tests/*.test.ts\" \"tools/*/*.test.ts\"",
+    "check:docs": "node tools/check-doc-pairs/check-doc-pairs.ts",
+    "check:generic": "node tools/scan-internal-names/scan.ts --generic",
+    "check": "npm run typecheck && npm test && npm run check:docs && npm run check:generic"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "ajv": "8.20.0",
+    "typescript": "7.0.2"
+  }
+}

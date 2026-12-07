@@ -1,0 +1,97 @@
+# 用 Docker 部署
+
+[English](../en/deploy-docker.md)
+
+<a id="images"></a>
+## 映像
+
+每個 server 一個映像，`linux/amd64`，以非 root 使用者 `node` 執行。映像之後會發布為 `ghcr.io/ranshihc/ops-mcp-<server>`；第一個版本發布前請自己建置：
+
+```sh
+docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t ops-mcp-inventory-sql .
+```
+
+拉取已發布的映像時，請以 digest 釘版（`image@sha256:...`），並和發布說明裡的 digest 比對。
+
+<a id="configuration"></a>
+## 設定
+
+- 容器讀取 `OPS_MCP_CONFIG` 指定的 JSON 檔（預設 `/config/config.json`）。請從 `servers/<server>/config.example.json` 開始改。
+- `common` 區塊每個 server 都一樣：`listen`、`cursorKeyFile`、`cursorTtlSeconds`、`auditFile`、`maxResponseBytes`、`disabledTools`、`callers`。
+- 設定不合法時 server 啟動就停止，並印出有問題的欄位路徑（不印值）。
+
+<a id="secrets"></a>
+## 機密
+
+每個機密放在自己的檔案，以唯讀方式掛載，例如用 Docker secrets：
+
+| 檔案 | 內容 | 由誰指定 |
+|---|---|---|
+| 游標金鑰 | 32 個以上的隨機位元組，任何文字編碼 | `common.cursorKeyFile` |
+| 資料庫密碼 | 唯讀角色的密碼 | `database.passwordFile` |
+| Prometheus token | 選用，給需要認證的代理 | `prometheus.bearerTokenFile` |
+
+產生呼叫端 token 與它的雜湊：
+
+```sh
+token=$(openssl rand -base64 32); printf '%s' "$token" | sha256sum
+```
+
+token 交給呼叫端的前端，設定檔的 `callers[].tokenSha256` 只放雜湊。
+
+<a id="run"></a>
+## 執行
+
+設定檔指到的每個檔案，都必須在 server 啟動前出現在容器裡：設定檔本身、`common.cursorKeyFile`、`database.passwordFile` 與 `database.ssl.caFile`（inventory-sql）、有設定時的 `prometheus.bearerTokenFile`。缺任何一個，server 啟動就停止，並說出是哪個設定。README 的快速開始啟動的是 `prometheus-metrics`；`inventory-sql` 另外需要資料庫密碼（游標金鑰的做法相同）：
+
+```sh
+mkdir -p /srv/ops-mcp/inventory-sql/config /srv/ops-mcp/secrets && chmod 700 /srv/ops-mcp/secrets
+cp servers/inventory-sql/config.example.json /srv/ops-mcp/inventory-sql/config/config.json
+printf '%s' '<password of the read-only role>' > /srv/ops-mcp/secrets/inventory-db-password
+chmod 644 /srv/ops-mcp/secrets/inventory-db-password
+docker run -d --name ops-mcp-inventory-sql --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8081:8080 \
+  -v /srv/ops-mcp/inventory-sql/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/inventory-db-password:/run/secrets/ops-mcp-inventory-db-password:ro \
+  ops-mcp-inventory-sql
+```
+
+- 服務以 `node`（uid 1000）執行，掛進去的檔案要讓它讀得到；只掛單一檔案，主機上的目錄就仍對其他使用者關閉。
+- 範例的 `database.ssl.caFile` 指向 `/config`：請把資料庫憑證的 CA 放在那裡；如果憑證是公開 CA 簽發的，就把這個設定刪掉。
+- 用 `"auditFile": "-"`（範例的設定）時，稽核紀錄寫進容器紀錄，不需要可寫路徑。若要寫成稽核檔，請設定 `common.auditFile`（例如 `/audit/inventory-sql.jsonl`），並掛一個服務使用者可以寫入的目錄：
+
+```sh
+mkdir -p /srv/ops-mcp/audit && sudo chown 1000:1000 /srv/ops-mcp/audit && chmod 700 /srv/ops-mcp/audit
+```
+
+  再在執行指令加上 `-v /srv/ops-mcp/audit:/audit`。
+- 私有 CA（Prometheus 走 https）：掛載 PEM 檔，並把 `NODE_EXTRA_CA_CERTS` 設成它的路徑。PostgreSQL 則用 `database.ssl.caFile`。
+- `examples/docker-compose.yml` 用同樣的檔案同時啟動階段 1 的兩個 server。
+
+<a id="same-host-http"></a>
+## 同一台主機上以 http 連 Prometheus
+
+只有 loopback 位址可以用 http，而在容器裡 loopback 就是容器本身。同一台主機上、在容器裡以 http 提供服務的 Prometheus 仍然可以用：讓 MCP server 加入 Prometheus 容器的網路（`--network container:<name>`，name 換成 Prometheus 容器的名稱）。兩個容器共用同一個網路，MCP server 連 `http://127.0.0.1:9090` 就是那個 Prometheus。加入別的容器網路的容器不能自己發布連接埠，所以 MCP 的連接埠要發布在 Prometheus 容器上：
+
+```sh
+# the Prometheus container, with the MCP port published next to its own (keep its other options as they are)
+docker run -d --name prometheus -p 127.0.0.1:9090:9090 -p 127.0.0.1:8080:8080 prom/prometheus
+# the MCP server in its network; prometheus.url is http://127.0.0.1:9090
+docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/ops-mcp/config:/config:ro" \
+  -v "$PWD/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro" \
+  ops-mcp-prometheus-metrics
+```
+
+- Prometheus 容器裡不能有其他程式聽 MCP 的連接埠（`common.listen.port`，8080）。
+- Prometheus 容器重建後，MCP 容器也要重建：它還接在舊容器的網路上。
+- 已在 Linux 的 Docker Engine 29 與 Prometheus 3.16.0 上確認：`metric_stats` 透過 `http://127.0.0.1:9090` 從 Prometheus 容器取得資料。
+- 直接跑在主機上、不在容器裡的 Prometheus 不在此列：請讓它提供 https，憑證要讓 MCP server 驗得過。
+
+<a id="health"></a>
+## 健康檢查與紀錄
+
+- `GET /healthz` 不需要 token。
+- 稽核紀錄寫到 `common.auditFile`（用 `-` 則寫到標準錯誤輸出）；程式錯誤寫到標準錯誤輸出，附 `requestId`。

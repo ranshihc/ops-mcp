@@ -1,0 +1,43 @@
+# Example: run the stage-1 servers. Replace the images with published ones pinned by digest
+# (ghcr.io/ranshihc/ops-mcp-<server>@sha256:...) once released; until then build them locally (see docs/en/deploy-docker.md).
+# Next to this file:
+#   ./<server>/config.json   from servers/<server>/config.example.json (audit lines go to the container log: "auditFile": "-")
+#   ./secrets/cursor-key     32+ random bytes, e.g. openssl rand -base64 48
+#   ./secrets/inventory-db-password
+# The services run as uid 1000: the files must be readable by it (chmod 644 the files, chmod 700 the secrets directory).
+# Put a TLS reverse proxy in front.
+name: ops-mcp
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  environment:
+    OPS_MCP_CONFIG: /config/config.json
+
+services:
+  inventory-sql:
+    <<: *hardening
+    image: ops-mcp-inventory-sql:local
+    ports: ["127.0.0.1:8081:8080"]
+    volumes:
+      - ./inventory-sql:/config:ro
+    secrets: [ops-mcp-cursor-key, ops-mcp-inventory-db-password]
+
+  prometheus-metrics:
+    <<: *hardening
+    image: ops-mcp-prometheus-metrics:local
+    ports: ["127.0.0.1:8082:8080"]
+    volumes:
+      - ./prometheus-metrics:/config:ro
+    secrets: [ops-mcp-cursor-key]
+
+# To write audit files instead of the container log, set common.auditFile to /audit/<server>.jsonl and add
+#   - ./audit:/audit
+# to the service volumes, with ./audit owned by uid 1000 (chown 1000:1000 audit).
+secrets:
+  ops-mcp-cursor-key:
+    file: ./secrets/cursor-key
+  ops-mcp-inventory-db-password:
+    file: ./secrets/inventory-db-password

@@ -1,0 +1,34 @@
+# prometheus-metrics
+
+English | [繁體中文](README.zh-TW.md)
+
+Read-only MCP server over the Prometheus HTTP API. The deployer writes the PromQL: one formula per metric and layer, and one presence formula per layer. Callers and models pick a metric, a layer, a target and a window, never a query.
+
+<a id="tools"></a>
+## Tools
+
+| tool | answers | main parameters |
+|---|---|---|
+| `metric_stats` | average, maximum with its time, minimum and last value of one metric for one target | `target`, `metric`, `layer`, `window` |
+| `metric_rank` | top or bottom targets by average, maximum or minimum, or every target past a threshold | `metric`, `layer`, `window`, `stat`, `order`, `top_n`, `threshold` |
+| `target_list` | the targets currently present in a layer | `layer`, `contains` |
+
+<a id="grid"></a>
+## One grid for every number
+
+A window `[start, end)` is evaluated at the multiples of a step inside it (the step depends on the window length, see `steps`). Statistics, point counts and rankings use the same points, so `validSteps` against `expectedSteps` tells how much of the window had data. `last` is the value at the last step, or `null` when that step had none.
+
+<a id="ranking"></a>
+## Rankings count targets
+
+`metric_rank` ranks targets, never raw series: at each step the series of one target (for example one per disk) are combined with the metric's `perTarget` (`max` by default, or `min`, `avg`, `sum`), then the statistic is taken over the window. Every count is in targets. The coverage covers every target with data, listed or not: when any of them misses steps, the result is `partial`. The targets known in the layer (its presence formula) and the targets with data are compared by the target label, not by their totals: a known target without data, and a target with data that the layer does not know, each make the result `partial`, with their numbers in the reason. `metric_stats` still lists each series of one target with its labels.
+
+<a id="configuration"></a>
+## Configuration
+
+See `config.example.json`. In a formula, `{{sel}}` is replaced by the label matchers the program builds (the target and the caller's scope); `{{,sel}}` is the same with a leading comma. Main blocks: `prometheus`, `layers`, `metrics`, `steps`, `maxWindowDays`, `maxTopN`, `maxSeries`, `toolTimeoutMs`, and the shared `common` block. Caller scope kind: `targets` (target name patterns).
+
+<a id="permissions"></a>
+## Permissions
+
+Only `GET /api/v1/query` and `GET /api/v1/query_range`. See [accounts-and-permissions](../../docs/en/accounts-and-permissions.md).

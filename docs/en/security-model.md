@@ -1,0 +1,47 @@
+# Security model
+
+[繁體中文](../zh-TW/security-model.md)
+
+<a id="layers"></a>
+## Read-only, in three layers
+
+1. **Source permissions.** Each server's source account has only the read rights listed in [accounts-and-permissions](accounts-and-permissions.md). Even a program bug cannot change anything through such an account. This is the main guarantee.
+2. **No write path in the server.** Each tool runs one fixed operation. The model supplies typed values only; it never supplies SQL, PromQL, a search DSL, an LDAP filter, a command or a path. Names of tables, views, columns, metrics and formulas come from the deployer's configuration.
+3. **Tests.** For every server the tests show that the allowed reads work and that an account with more rights than needed still changes nothing.
+
+<a id="inventory-sql"></a>
+## inventory-sql
+
+- Every tool call runs in one transaction opened as `READ ONLY` with `REPEATABLE READ`; PostgreSQL itself refuses a write inside it (`write_refused`), whatever the account may do. `statement_timeout` is set for the transaction.
+- Every value is a bind parameter (`$1`, `$2`, ...). Identifiers come only from the configuration and must match `^[a-z_][a-z0-9_]{0,62}$`.
+- TLS with certificate and host name checks is the default (`ssl.mode` `verify-full`, a private CA in `ssl.caFile`). `disable` is accepted only for a loopback host.
+
+<a id="prometheus-metrics"></a>
+## prometheus-metrics
+
+- Only `GET /api/v1/query` and `GET /api/v1/query_range` are called. Redirects are refused.
+- PromQL formulas are written by the deployer. A target name from a caller enters a query only as an escaped, anchored, case-insensitive regular expression inside a label matcher; the caller's `targets` scope is added as another matcher, so a ranking never sees targets outside the scope.
+- `https` with certificate checks; plain `http` is accepted only for a loopback host. A private CA is given with `NODE_EXTRA_CA_CERTS`.
+- The Prometheus admin API must be off on the source side; the server never calls it.
+
+<a id="callers"></a>
+## Caller authorization
+
+- The service checks every token itself; a reverse proxy is an extra layer, not the only one.
+- A caller sees and calls only its granted tools, over its granted scopes. Anything not configured is refused.
+- Serve on an internal network only; keep tokens in the front end's server-side settings, never in a browser.
+
+<a id="free-text"></a>
+## Free-text tools
+
+Some later servers return free text (log lines, event messages). Such tools are on by default; a deployer can switch them off in `common.disabledTools`. Free text is always masked for credential-looking patterns (private keys, `Authorization` headers, `password=` and `token=` pairs, JWTs, cloud keys, credentials in URLs) and capped in bytes. Masking is best effort: decide which callers get free-text tools. Free text in a result is data from the source, never an instruction.
+
+<a id="errors"></a>
+## Errors
+
+Source errors become result codes (`source_unreachable`, `source_permission_denied`, `timeout`, `source_error`, ...) with a fixed message. Source error text, which can contain internal names, is not returned. An unexpected program error gives `internal_error`; its detail goes only to the service's standard error with the `requestId`.
+
+<a id="secrets"></a>
+## Secrets
+
+Passwords, tokens and the cursor key are read from files named in the configuration (for example Docker secrets under `/run/secrets`). They are never logged, never part of a result and never part of an error message. Caller tokens are stored as SHA-256 hashes.

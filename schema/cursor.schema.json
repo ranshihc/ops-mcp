@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ranshihc/ops-mcp/schema/cursor.schema.json",
+  "title": "ops-mcp page cursor",
+  "description": "A cursor is <base64url(payload JSON)>.<base64url(HMAC-SHA256(key, first part))>. Clients treat it as opaque; this schema describes the payload for implementers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["c", "t", "q", "o", "e"],
+  "properties": {
+    "c": { "type": "string", "description": "caller name" },
+    "t": { "type": "string", "description": "tool name" },
+    "q": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$", "description": "first 22 base64url characters of sha256 over the stable JSON of the arguments without the cursor" },
+    "o": { "type": "integer", "minimum": 0, "description": "offset of the next page" },
+    "e": { "type": "integer", "minimum": 0, "description": "expiry, milliseconds since the epoch" }
+  }
+}
