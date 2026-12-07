@@ -25,7 +25,7 @@ const PUBLIC_HOSTS = new Set(['github.com', 'ghcr.io', 'docs.github.com', 'regis
 export const GENERIC_RULES: Rule[] = [
   // RFC 1918 and link-local addresses; documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24) and loopback are fine
   { id: 'private-ipv4', re: /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|169\.254)\.\d{1,3}\.\d{1,3}\b/g },
-  { id: 'email', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, allow: (m) => /@(users\.noreply\.github\.com|anthropic\.com|([a-z0-9-]+\.)*example\.(com|org|net|local))$/i.test(m) },
+  { id: 'email', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, allow: (m) => /^noreply@github\.com$/i.test(m) || /@(users\.noreply\.github\.com|anthropic\.com|([a-z0-9-]+\.)*example\.(com|org|net|local))$/i.test(m) },
   { id: 'private-key', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
   { id: 'aws-key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { id: 'github-token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/g },

@@ -20,7 +20,7 @@
 ## 授權
 
 - `tools`：呼叫端可以列出與呼叫的 tool 名稱（`*` 表示全部）。沒有授權的 tool 連列都不列；硬要呼叫會得到 `denied`／`tool_not_granted`。
-- `scopes`：依種類列出資料範圍，用 glob 樣式（只有 `*` 一種萬用字元，不分大小寫）。沒列的種類就是沒有權限。各 server 自己說明種類：`inventory-sql` 用 `views`，`prometheus-metrics` 用 `targets`。
+- `scopes`：依種類列出資料範圍，用 glob 樣式（只有 `*` 一種萬用字元，不分大小寫）。沒列的種類就是沒有權限。各 server 自己說明種類：`inventory-sql` 用 `views`，`prometheus-metrics` 用 `targets`，`vmware-vcenter` 用 `clusters`。
 - `common.disabledTools` 可以對所有呼叫端關閉某些 tool。
 
 <a id="limits"></a>
@@ -44,4 +44,9 @@
 <a id="paging"></a>
 ## 分頁
 
-列表類 tool 會回 `nextCursor`。游標用 `common.cursorKeyFile` 裡的金鑰簽章，綁定呼叫端、tool、查詢內容與有效期限（`common.cursorTtlSeconds`，預設 600 秒）。別的呼叫端的、別的查詢的、過期的或被改過的游標，都回 `invalid_param`（`cursor_mismatch`、`cursor_expired`、`cursor_invalid`）。
+列表類 tool 會回 `nextCursor`。游標用 `common.cursorKeyFile` 裡的金鑰簽章，綁定呼叫端、tool、查詢內容與有效期限（`common.cursorTtlSeconds`，預設 600 秒）。別的呼叫端的、別的查詢的、過期的或被改過的游標，都回 `invalid_param`（`cursor_mismatch`、`cursor_expired`、`cursor_invalid`）。依序讀取來源的 tool（vCenter 的歷史 tool）會把讀到哪裡與第一頁的時間窗存進游標，下一頁直接從來源接著讀，不會漏掉或重複任何一筆（`schema/cursor.schema.json` 的 `k` 欄位）。這個位置可能指向呼叫端看不到的紀錄，所以 `k` 用由游標金鑰衍生的金鑰加密（HMAC-SHA256 計數器模式，每個游標一個隨機 nonce），並一起受簽章保護。
+
+<a id="python"></a>
+## Python 的 server
+
+最合適的用戶端程式庫是 Python 的 server（`vmware-vcenter`，透過 pyVmomi）使用 `shared-py`，也就是 `shared` 的 Python 版本。它提供同樣的 HTTP 服務、認證、授權、稽核紀錄、上限、游標與結果格式：同一個游標或結果，兩邊產生的位元組一樣，兩邊的測試檢查同樣的案例。來源程式庫在工作執行緒裡執行；tool 期限到時會取消等待，來源操作另有自己的 socket 逾時。

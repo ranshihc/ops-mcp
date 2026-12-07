@@ -1,0 +1,14 @@
+{
+  "description": "Example questions for the stage-2 servers with the tool a model is expected to call first. Names are synthetic.",
+  "questions": [
+    { "en": "Which VM is 192.0.2.11?", "zh-TW": "192.0.2.11 是哪一台 VM？", "server": "vmware-vcenter", "tool": "resolve_vm", "args": { "vm": "192.0.2.11" } },
+    { "en": "Is web-01 running, and how busy is it?", "zh-TW": "web-01 有沒有開機？忙不忙？", "server": "vmware-vcenter", "tool": "vm_state", "args": { "vm": "web-01" } },
+    { "en": "Which host and datastores is web-01 on now?", "zh-TW": "web-01 現在在哪台主機、哪些 datastore 上？", "server": "vmware-vcenter", "tool": "vm_location", "args": { "vm": "web-01" } },
+    { "en": "Is esx-03 in maintenance mode? How many VMs does it run?", "zh-TW": "esx-03 在維護模式嗎？上面跑幾台 VM？", "server": "vmware-vcenter", "tool": "host_state", "args": { "host": "esx-03" } },
+    { "en": "Is DRS on in cluster prod-a, and how much memory is used?", "zh-TW": "prod-a 叢集有開 DRS 嗎？記憶體用了多少？", "server": "vmware-vcenter", "tool": "cluster_summary", "args": { "cluster": "prod-a" } },
+    { "en": "Which datastores are almost full?", "zh-TW": "哪些 datastore 快滿了？", "server": "vmware-vcenter", "tool": "datastore_usage", "args": { "limit": 10 } },
+    { "en": "Did web-01 move to another host yesterday?", "zh-TW": "web-01 昨天有沒有搬到別台主機？", "server": "vmware-vcenter", "tool": "recent_vm_moves", "args": { "vm": "web-01", "window": { "last": "24h" } } },
+    { "en": "Which VMs did HA or DRS move in prod-b this week?", "zh-TW": "這週 prod-b 有哪些 VM 被 HA 或 DRS 搬過？", "server": "vmware-vcenter", "tool": "recent_vm_moves", "args": { "cluster": "prod-b", "window": { "last": "7d" } } },
+    { "en": "Which vCenter tasks failed in the last 6 hours?", "zh-TW": "過去 6 小時有哪些 vCenter 工作失敗？", "server": "vmware-vcenter", "tool": "recent_tasks", "args": { "state": "error", "window": { "last": "6h" } } }
+  ]
+}

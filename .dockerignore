@@ -5,3 +5,10 @@
 !shared/src/**
 !servers/inventory-sql/src/**
 !servers/prometheus-metrics/src/**
+!pyproject.toml
+!uv.lock
+!.python-version
+!shared-py/pyproject.toml
+!shared-py/src/**
+!servers/vmware-vcenter/pyproject.toml
+!servers/vmware-vcenter/src/**

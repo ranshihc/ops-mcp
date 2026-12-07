@@ -7,13 +7,18 @@ updates:
     schedule: { interval: weekly }
     groups:
       npm-all: { patterns: ['*'] }
+  - package-ecosystem: uv
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      uv-all: { patterns: ['*'] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
     groups:
       actions-all: { patterns: ['*'] }
   - package-ecosystem: docker
-    directories: [/servers/inventory-sql, /servers/prometheus-metrics]
+    directories: [/servers/inventory-sql, /servers/prometheus-metrics, /servers/vmware-vcenter]
     schedule: { interval: weekly }
     groups:
       base-images: { patterns: ['*'] }

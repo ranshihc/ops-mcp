@@ -5,7 +5,7 @@
 <a id="images"></a>
 ## Images
 
-One image per server, `linux/amd64`, running as the non-root user `node`. Images will be published as `ghcr.io/ranshihc/ops-mcp-<server>`; until the first release, build them yourself:
+One image per server, `linux/amd64`, running as a non-root user with uid 1000 (`node` in the Node images, `app` in the Python images). Images will be published as `ghcr.io/ranshihc/ops-mcp-<server>`; until the first release, build them yourself:
 
 ```sh
 docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t ops-mcp-inventory-sql .
@@ -30,6 +30,8 @@ Put each secret in its own file and mount the files read-only, for example as Do
 | cursor key | 32 or more random bytes, any text encoding | `common.cursorKeyFile` |
 | database password | the password of the read-only role | `database.passwordFile` |
 | Prometheus token | optional, for an authenticating proxy | `prometheus.bearerTokenFile` |
+| vCenter user name | the user of the read-only vCenter account | `vcenter.userFile` |
+| vCenter password | its password | `vcenter.passwordFile` |
 
 Create a caller token and its hash:
 
@@ -68,6 +70,19 @@ mkdir -p /srv/ops-mcp/audit && sudo chown 1000:1000 /srv/ops-mcp/audit && chmod 
   and add `-v /srv/ops-mcp/audit:/audit` to the run command.
 - For a private CA (Prometheus over https), mount the PEM file and set `NODE_EXTRA_CA_CERTS` to its path. For PostgreSQL, use `database.ssl.caFile`.
 - `examples/docker-compose.yml` runs both stage-1 servers with the same files.
+- `vmware-vcenter` is started the same way, with the vCenter user name and password files:
+
+```sh
+docker run -d --name ops-mcp-vmware-vcenter --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8082:8080 \
+  -v /srv/ops-mcp/vmware-vcenter/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/vcenter-user:/run/secrets/ops-mcp-vcenter-user:ro \
+  -v /srv/ops-mcp/secrets/vcenter-password:/run/secrets/ops-mcp-vcenter-password:ro \
+  ops-mcp-vmware-vcenter
+```
+
+  When the vCenter certificate is signed by a private CA, put the CA's PEM file in the configuration directory and set `vcenter.caFile` (for example `/config/vcenter-ca.pem`).
 
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host

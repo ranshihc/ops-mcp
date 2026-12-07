@@ -11,6 +11,7 @@
     "t": { "type": "string", "description": "tool name" },
     "q": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$", "description": "first 22 base64url characters of sha256 over the stable JSON of the arguments without the cursor" },
     "o": { "type": "integer", "minimum": 0, "description": "offset of the next page" },
-    "e": { "type": "integer", "minimum": 0, "description": "expiry, milliseconds since the epoch" }
+    "e": { "type": "integer", "minimum": 0, "description": "expiry, milliseconds since the epoch" },
+    "k": { "type": "string", "pattern": "^[A-Za-z0-9_-]{23,}$", "description": "optional resume state of a tool that reads its source in order (for example the window and the last record read from a vCenter history collector), encrypted because it may name records the caller may not see: base64url(16-byte nonce || state JSON XOR HMAC-SHA256(derived key, nonce || counter)); covered by the signature like every other field" }
   }
 }

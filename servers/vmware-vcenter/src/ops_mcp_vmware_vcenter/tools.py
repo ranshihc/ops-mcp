@@ -1,0 +1,838 @@
+"""vmware-vcenter tools.
+
+Current state (PropertyCollector snapshot) and history (event and task collectors) are separate tools and are judged
+separately: a working inventory read says nothing about how far back vCenter keeps events. Where a VM was before now
+is answered by vCenter events only as far as vCenter keeps them; the inventory history is inventory-sql's
+location_history, which a model calls on its own.
+
+Caller scope kind "clusters": cluster name patterns. "*" sees everything, including hosts outside any cluster; other
+patterns see only objects in a matching cluster.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime
+from typing import Any
+
+import anyio
+
+from ops_mcp_shared import (
+    Caller,
+    ToolContext,
+    ToolDef,
+    ToolError,
+    base_result,
+    error_result,
+    exact_count,
+    fit_page,
+    is_ipv4,
+    ParsedWindow,
+    iso_ms,
+    lower_bound_count,
+    name_or_ip,
+    now_ms,
+    plain_text,
+    redact_text,
+    time_window,
+)
+
+from .config import VCenterConfig
+from .source import MOVE_CREATED, MOVE_LANDING, MOVE_TYPES, HistoryKey, HistoryRead, Snapshot, Source, history_key
+
+SCOPE = 'clusters'
+SYSTEM = 'vcenter'
+MOREF = {'vm': re.compile(r'vm-\d{1,12}'), 'host': re.compile(r'host-\d{1,12}')}
+UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+CANDIDATES = 20
+ROLE = {**{t.split('.')[-1]: 'landing' for t in MOVE_LANDING}, **{t: 'created' for t in MOVE_CREATED}}
+TASK_STATES = ('success', 'error', 'running', 'queued')
+
+WINDOW_SCHEMA = {
+    'type': 'object', 'additionalProperties': False,
+    'description': 'either {"last": "24h"} (30m, 24h, 7d ...) ending now, or {"start", "end"} as ISO 8601 with a zone',
+    'properties': {'last': {'type': 'string', 'pattern': '^[0-9]{1,4}[mhd]$'},
+                   'start': {'type': 'string', 'maxLength': 40}, 'end': {'type': 'string', 'maxLength': 40}},
+}
+
+
+def _str(desc: str, max_length: int = 253) -> dict[str, Any]:
+    return {'type': 'string', 'minLength': 1, 'maxLength': max_length, 'description': desc}
+
+
+def _obj(props: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {'type': 'object', 'properties': props, 'required': required, 'additionalProperties': False}
+
+
+def _norm(s: Any) -> str:
+    return str(s or '').strip().lower()
+
+
+def _short(s: str) -> str:
+    return s.split('.', 1)[0]
+
+
+def _parse_ms(iso: str) -> int:
+    return round(datetime.fromisoformat(iso).timestamp() * 1000)
+
+
+
+class View:
+    """The snapshot as one caller may see it: objects outside the caller's clusters are left out."""
+
+    def __init__(self, snap: Snapshot, caller: Caller) -> None:
+        self.snap = snap
+        self.patterns = caller.scope_patterns(SCOPE)
+        if self.patterns == []:
+            raise ToolError('denied', 'scope_not_granted', 'this caller may not read any cluster')
+        self.clusters = {c['id']: c for c in snap.clusters if self._cluster_ok(c.get('name'))}
+        self.hosts = {h['id']: h for h in snap.hosts if self._host_ok(h)}
+        self.vms = [v for v in snap.vms if v.get('hostId') in self.hosts]
+        hidden_vms = sum(1 for v in snap.vms if v.get('hostId') is None)
+        # a VM vCenter places on no host (orphaned, or inaccessible) is only shown to unrestricted callers
+        if self.patterns is None:
+            self.vms += [v for v in snap.vms if v.get('hostId') is None]
+            hidden_vms = 0
+        self.datastores = [d for d in snap.datastores if self.patterns is None or any(h in self.hosts for h in d.get('hostIds') or [])]
+        self.restricted = self.patterns is not None
+        self.hidden_vms = hidden_vms
+        visible = {*(v['id'] for v in self.vms), *self.hosts, *self.clusters, *(d['id'] for d in self.datastores)}
+        self.errors = [e for e in snap.errors if e.get('id') in visible]
+
+    def _cluster_ok(self, name: Any) -> bool:
+        if self.patterns is None:
+            return True
+        return isinstance(name, str) and any(_glob(p, name) for p in self.patterns)
+
+    def _host_ok(self, h: dict[str, Any]) -> bool:
+        if self.patterns is None:
+            return True
+        return h.get('clusterId') in {c['id'] for c in self.snap.clusters if self._cluster_ok(c.get('name'))}
+
+    def cluster_name_ok(self, name: Any) -> bool:
+        return self._cluster_ok(name)
+
+    def host_of(self, vm: dict[str, Any]) -> dict[str, Any] | None:
+        return self.hosts.get(vm.get('hostId'))
+
+    def cluster_of_host(self, h: dict[str, Any] | None) -> dict[str, Any] | None:
+        return self.clusters.get(h.get('clusterId')) if h else None
+
+    def scope_notes(self) -> list[str]:
+        notes = []
+        if self.restricted:
+            notes.append("only objects in the caller's clusters are included; hosts outside any cluster are not")
+        return notes
+
+    def error_notes(self, ids: set[str] | None = None) -> list[str]:
+        errs = [e for e in self.errors if ids is None or e.get('id') in ids]
+        if not errs:
+            return []
+        props = sorted({e.get('property', '?') for e in errs})[:5]
+        return [f'vCenter did not return {len(errs)} propert{"y" if len(errs) == 1 else "ies"} of '
+                f'{len({e.get("id") for e in errs})} object(s) ({", ".join(props)}); those fields are null']
+
+
+def _glob(pattern: str, value: str) -> bool:
+    from ops_mcp_shared import glob_match
+    return glob_match(pattern, value)
+
+
+# ---- shaping -------------------------------------------------------------------------------------------------------
+
+def _vm_brief(view: View, v: dict[str, Any]) -> dict[str, Any]:
+    h = view.host_of(v)
+    c = view.cluster_of_host(h)
+    return {'id': v['id'], 'name': v.get('name'), 'instanceUuid': v.get('instanceUuid'), 'template': v.get('template'),
+            'powerState': v.get('powerState'), 'host': h.get('name') if h else None, 'cluster': c.get('name') if c else None,
+            'guestHostName': v.get('guestHostName'), 'ipAddresses': v.get('ipAddresses') or []}
+
+
+def _match_vm(view: View, raw: Any) -> tuple[list[tuple[dict[str, Any], str]], str]:
+    """VMs matching a name, FQDN, guest host name, IPv4, moref (vm-123) or instance UUID; returns (vm, matchedBy)."""
+    text = plain_text(raw, 'vm', 253)
+    if MOREF['vm'].fullmatch(text):
+        return [(v, 'id') for v in view.vms if v['id'] == text], text
+    if UUID.fullmatch(text):
+        return [(v, 'instanceUuid') for v in view.vms if _norm(v.get('instanceUuid')) == _norm(text)], text
+    # VM names may hold any printable characters (spaces, brackets), so only addresses are checked for form
+    value, kind = text, 'ip' if is_ipv4(text) else 'name'
+    out: list[tuple[dict[str, Any], str]] = []
+    want = _norm(value)
+    for v in view.vms:
+        if kind == 'ip':
+            if value in (v.get('ipAddresses') or []):
+                out.append((v, 'ipAddress'))
+            continue
+        n, g = _norm(v.get('name')), _norm(v.get('guestHostName'))
+        if n == want:
+            out.append((v, 'name'))
+        elif '.' in want and n == _short(want):
+            out.append((v, 'name (short form of the FQDN)'))
+        elif g and (g == want or _short(g) == want or g == _short(want) or _short(g) == _short(want)):
+            out.append((v, 'guestHostName'))
+    # an exact name match wins over looser matches
+    exact = [m for m in out if m[1] == 'name']
+    return (exact or out), value
+
+
+def _match_host(view: View, raw: Any) -> list[dict[str, Any]]:
+    text = plain_text(raw, 'host', 253)
+    if MOREF['host'].fullmatch(text):
+        return [h for h in view.hosts.values() if h['id'] == text]
+    value, kind = name_or_ip(text, 'host')
+    want = _norm(value)
+    exact = [h for h in view.hosts.values() if _norm(h.get('name')) == want]
+    if exact or kind == 'ip':
+        return exact
+    return [h for h in view.hosts.values() if _short(_norm(h.get('name'))) == _short(want)]
+
+
+class Tools:
+    def __init__(self, cfg: VCenterConfig, source: Source) -> None:
+        self.cfg = cfg
+        self.source = source
+
+    # ---- helpers -----------------------------------------------------------------------------------------------------
+
+    def _init(self, ctx: ToolContext, api: str) -> dict[str, Any]:
+        return base_result(ctx.request_id, SYSTEM, api)
+
+    def _err(self, ctx: ToolContext, api: str, status: str, code: str, message: str, **extra: Any) -> dict[str, Any]:
+        return error_result(ctx.request_id, SYSTEM, status, code, message, api=api, extra=extra or None)
+
+    async def _snapshot(self, ctx: ToolContext, kinds: set[str]) -> View:
+        deadline = time.monotonic() + ctx.remaining_ms() / 1000
+        snap = await anyio.to_thread.run_sync(lambda: self.source.snapshot(frozenset(kinds), deadline), abandon_on_cancel=True)
+        return View(snap, ctx.caller)
+
+    def _snapshot_result(self, ctx: ToolContext, view: View, api: str) -> dict[str, Any]:
+        r = self._init(ctx, api)
+        r['time'] = {'kind': 'snapshot', 'observedAt': view.snap.observed_at}
+        r['coverage']['source'] = 'full'
+        r['limitations'] = view.scope_notes()
+        return r
+
+    def _with_errors(self, r: dict[str, Any], view: View, ids: set[str] | None) -> dict[str, Any]:
+        notes = view.error_notes(ids)
+        if notes:
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'some object properties were not returned by vCenter'
+            r['limitations'] += notes
+        return r
+
+    def _one_vm(self, ctx: ToolContext, view: View, raw: Any, api: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The single VM an argument names, or the not_found / ambiguous result."""
+        matches, value = _match_vm(view, raw)
+        time_ = {'kind': 'snapshot', 'observedAt': view.snap.observed_at}
+        if not matches:
+            return None, self._err(ctx, api, 'not_found', 'not_in_inventory',
+                                   f'no VM visible to this server matches "{value}"; this says nothing about VMs the '
+                                   'vCenter account or the caller cannot see', time=time_, limitations=view.scope_notes())
+        if len(matches) > 1:
+            r = self._err(ctx, api, 'ambiguous', 'multiple_assets',
+                          f'{len(matches)} VMs match "{value}"; ask which one is meant, then call again with its id',
+                          time=time_, limitations=view.scope_notes())
+            r['facts'] = [{**_vm_brief(view, v), 'matchedBy': by} for v, by in matches[:CANDIDATES]]
+            if len(matches) > CANDIDATES:
+                r['limitations'].append(f'only {CANDIDATES} of {len(matches)} candidates are listed')
+            return None, r
+        return matches[0][0], None
+
+    def _page(self, ctx: ToolContext, tool: str, args: dict[str, Any], r: dict[str, Any], rows: list[dict[str, Any]],
+              limit: int, complete: bool) -> dict[str, Any]:
+        """One page of rows with a cursor that continues after the last row delivered."""
+        offset = ctx.cursors.decode(args['cursor'], ctx.caller.name, tool, args, now_ms()) if args.get('cursor') else 0
+        page = rows[offset:offset + limit]
+        r['facts'] = page
+        r['count'] = exact_count(len(rows), 'rows') if complete else lower_bound_count(len(rows), 'rows')
+        rest = len(rows) - offset
+
+        def cursor_for(k: int) -> str | None:
+            return ctx.cursors.encode(ctx.caller.name, tool, args, offset + k, now_ms()) if k < rest else None
+
+        if offset and offset >= len(rows) and rows:
+            r['limitations'].append('the cursor is past the last row (the source changed since the first page)')
+        return fit_page(r, ctx.max_response_bytes, cursor_for)
+
+    def _limit(self, args: dict[str, Any]) -> int:
+        v = args.get('limit', min(50, self.cfg.maxPageRows))
+        if v > self.cfg.maxPageRows:
+            raise ToolError('invalid_param', 'out_of_range', f'limit must be an integer from 1 to {self.cfg.maxPageRows}')
+        return v
+
+    # ---- current state ---------------------------------------------------------------------------------------------
+
+    async def resolve_vm(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        view = await self._snapshot(ctx, {'vms'})
+        matches, value = _match_vm(view, args['vm'])
+        r = self._snapshot_result(ctx, view, api)
+        if not matches:
+            return self._err(ctx, api, 'not_found', 'not_in_inventory',
+                             f'no VM visible to this server matches "{value}"; this says nothing about VMs the vCenter '
+                             'account or the caller cannot see', time=r['time'], limitations=r['limitations'])
+        facts = [{**_vm_brief(view, v), 'matchedBy': by} for v, by in matches[:CANDIDATES]]
+        if len(matches) > 1:
+            out = self._err(ctx, api, 'ambiguous', 'multiple_assets',
+                            f'{len(matches)} VMs match "{value}"; ask which one is meant, then use its id',
+                            time=r['time'], limitations=r['limitations'])
+            out['facts'] = facts
+            if len(matches) > CANDIDATES:
+                out['limitations'].append(f'only {CANDIDATES} of {len(matches)} candidates are listed')
+            return out
+        r['facts'] = facts
+        r['count'] = exact_count(1, 'VMs')
+        return self._with_errors(r, view, {matches[0][0]['id']})
+
+    async def vm_state(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        view = await self._snapshot(ctx, {'vms'})
+        vm, refused = self._one_vm(ctx, view, args['vm'], api)
+        if refused:
+            return refused
+        h = view.host_of(vm)
+        c = view.cluster_of_host(h)
+        r = self._snapshot_result(ctx, view, api)
+        keys = ('id', 'name', 'instanceUuid', 'template', 'powerState', 'connectionState', 'overallStatus',
+                'toolsRunningStatus', 'guestHostName', 'ipAddresses', 'numCpu', 'memoryMB', 'cpuUsageMHz',
+                'guestMemoryUsageMB', 'uptimeSeconds', 'bootTime')
+        r['facts'] = [{**{k: vm.get(k) for k in keys}, 'host': h.get('name') if h else None, 'cluster': c.get('name') if c else None}]
+        r['count'] = exact_count(1, 'VMs')
+        if vm.get('powerState') != 'poweredOn':
+            r['limitations'].append('usage figures of a VM that is not powered on are not meaningful')
+        if vm.get('toolsRunningStatus') != 'guestToolsRunning':
+            r['limitations'].append('VMware Tools is not running in the guest: guest host name and addresses may be missing or old')
+        return self._with_errors(r, view, {vm['id']})
+
+    async def vm_location(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        view = await self._snapshot(ctx, {'vms', 'datastores'})
+        vm, refused = self._one_vm(ctx, view, args['vm'], api)
+        if refused:
+            return refused
+        h = view.host_of(vm)
+        c = view.cluster_of_host(h)
+        # only the datastores the caller may see (mounted on a host of its clusters), as in datastore_usage
+        ds = {d['id']: d for d in view.datastores}
+        ids = vm.get('datastoreIds') or []
+        r = self._snapshot_result(ctx, view, api)
+        r['facts'] = [{'id': vm['id'], 'name': vm.get('name'), 'powerState': vm.get('powerState'),
+                       'host': h.get('name') if h else None, 'hostId': h['id'] if h else None,
+                       'cluster': c.get('name') if c else None, 'clusterId': c['id'] if c else None,
+                       'datastores': [ds[d].get('name') for d in ids if d in ds]}]
+        if view.restricted:
+            # the same words whether or not the VM uses other datastores, so the note tells nothing about them
+            r['limitations'].append("only datastores mounted on a host of the caller's clusters are listed")
+        elif any(d not in ds for d in ids):
+            r['limitations'].append('vCenter did not return some datastores this VM uses; they are not named')
+        r['count'] = exact_count(1, 'VMs')
+        r['limitations'].append('this is where the VM is now; earlier placements are in recent_vm_moves (as far back as '
+                                'vCenter keeps events) and in the inventory history (inventory-sql location_history)')
+        if h is None:
+            r['limitations'].append('vCenter places this VM on no host (it may be orphaned or inaccessible)')
+        return self._with_errors(r, view, {vm['id']})
+
+    async def host_state(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        view = await self._snapshot(ctx, {'vms'})
+        hosts = _match_host(view, args['host'])
+        r = self._snapshot_result(ctx, view, api)
+        if not hosts:
+            return self._err(ctx, api, 'not_found', 'not_in_inventory',
+                             'no ESXi host visible to this server has this name; this says nothing about hosts the '
+                             'vCenter account or the caller cannot see', time=r['time'], limitations=r['limitations'])
+        if len(hosts) > 1:
+            out = self._err(ctx, api, 'ambiguous', 'multiple_assets',
+                            f'{len(hosts)} hosts match; ask which one is meant, then use its full name or id',
+                            time=r['time'], limitations=r['limitations'])
+            out['facts'] = [{'id': h['id'], 'name': h.get('name'), 'cluster': (view.cluster_of_host(h) or {}).get('name')}
+                            for h in hosts[:CANDIDATES]]
+            return out
+        h = hosts[0]
+        c = view.cluster_of_host(h)
+        # templates are not running VMs; they are counted apart
+        on_host = [v for v in view.snap.vms if v.get('hostId') == h['id']]
+        vms = [v for v in on_host if not v.get('template')]
+        keys = ('id', 'name', 'connectionState', 'powerState', 'inMaintenanceMode', 'overallStatus', 'numCpuCores',
+                'numCpuThreads', 'cpuMhz', 'memoryMB', 'cpuUsageMHz', 'memoryUsageMB', 'uptimeSeconds', 'bootTime')
+        r['facts'] = [{**{k: h.get(k) for k in keys}, 'cluster': c.get('name') if c else None, 'vmCount': len(vms),
+                       'poweredOnVmCount': sum(1 for v in vms if v.get('powerState') == 'poweredOn'),
+                       'templateCount': len(on_host) - len(vms)}]
+        r['count'] = exact_count(1, 'hosts')
+        if h.get('connectionState') != 'connected':
+            r['limitations'].append('the host is not connected to vCenter: its state and usage figures are the last ones vCenter had')
+        return self._with_errors(r, view, {h['id'], *(v['id'] for v in on_host)})
+
+    async def cluster_summary(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        view = await self._snapshot(ctx, {'vms'})
+        r = self._snapshot_result(ctx, view, api)
+        clusters = sorted(view.clusters.values(), key=lambda c: _norm(c.get('name')))
+        if 'cluster' in args:
+            want = _norm(plain_text(args['cluster'], 'cluster', 80))
+            clusters = [c for c in clusters if _norm(c.get('name')) == want]
+            if not clusters:
+                return self._err(ctx, api, 'not_found', 'not_in_inventory',
+                                 'no cluster visible to this server has this name', time=r['time'], limitations=r['limitations'])
+        facts = []
+        ids: set[str] = set()
+        for c in clusters:
+            hosts = [h for h in view.hosts.values() if h.get('clusterId') == c['id']]
+            hid = {h['id'] for h in hosts}
+            vms = [v for v in view.vms if v.get('hostId') in hid]
+            ids |= {c['id'], *hid}
+            up = [h for h in hosts if h.get('connectionState') == 'connected' and not h.get('inMaintenanceMode')]
+            facts.append({
+                'id': c['id'], 'name': c.get('name'), 'drsEnabled': c.get('drsEnabled'), 'drsBehavior': c.get('drsBehavior'),
+                'haEnabled': c.get('haEnabled'),
+                'hosts': {'total': len(hosts), 'connected': sum(1 for h in hosts if h.get('connectionState') == 'connected'),
+                          'inMaintenance': sum(1 for h in hosts if h.get('inMaintenanceMode')),
+                          'notConnected': sum(1 for h in hosts if h.get('connectionState') != 'connected')},
+                'vms': {'total': sum(1 for v in vms if not v.get('template')),
+                        'poweredOn': sum(1 for v in vms if v.get('powerState') == 'poweredOn' and not v.get('template'))},
+                'cpuMhzTotal': _sum(h.get('cpuMhz') * h.get('numCpuCores') if h.get('cpuMhz') is not None and h.get('numCpuCores') is not None else None for h in hosts),
+                'cpuUsageMHz': _sum(h.get('cpuUsageMHz') for h in up),
+                'memoryMBTotal': _sum(h.get('memoryMB') for h in hosts),
+                'memoryUsageMB': _sum(h.get('memoryUsageMB') for h in up),
+            })
+        r['limitations'].append('usage sums count connected hosts that are not in maintenance; totals count every host in the cluster')
+        r['coverage']['truncated']['byRows'] = len(facts) > self.cfg.maxPageRows
+        r['facts'] = facts[:self.cfg.maxPageRows]
+        r['count'] = exact_count(len(facts), 'clusters')
+        if view.restricted is False and any(h.get('clusterId') is None for h in view.hosts.values()):
+            r['limitations'].append(f'{sum(1 for h in view.hosts.values() if h.get("clusterId") is None)} hosts are in no cluster and are not summarized here')
+        return self._with_errors(r, view, ids)
+
+    async def datastore_usage(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'PropertyCollector'
+        limit = self._limit(args)
+        view = await self._snapshot(ctx, {'datastores'})
+        r = self._snapshot_result(ctx, view, api)
+        stores = view.datastores
+        if 'cluster' in args:
+            want = _norm(plain_text(args['cluster'], 'cluster', 80))
+            hid = {h['id'] for h in view.hosts.values() if _norm((view.cluster_of_host(h) or {}).get('name')) == want}
+            if not hid:
+                return self._err(ctx, api, 'not_found', 'not_in_inventory', 'no cluster visible to this server has this name',
+                                 time=r['time'], limitations=r['limitations'])
+            stores = [d for d in stores if hid & set(d.get('hostIds') or [])]
+        if 'datastore' in args:
+            want = _norm(plain_text(args['datastore'], 'datastore', 200))
+            stores = [d for d in stores if _norm(d.get('name')) == want]
+            if not stores:
+                return self._err(ctx, api, 'not_found', 'not_in_inventory', 'no datastore visible to this server has this name',
+                                 time=r['time'], limitations=r['limitations'])
+        rows = []
+        for d in stores:
+            cap, free, unc = d.get('capacityBytes'), d.get('freeBytes'), d.get('uncommittedBytes')
+            used = round(100 * (cap - free) / cap, 1) if cap and free is not None else None
+            prov = round(100 * (cap - free + (unc or 0)) / cap, 1) if cap and free is not None else None
+            rows.append({'id': d['id'], 'name': d.get('name'), 'type': d.get('type'), 'capacityBytes': cap, 'freeBytes': free,
+                         'uncommittedBytes': unc, 'usedPercent': used, 'provisionedPercent': prov,
+                         'accessible': d.get('accessible'), 'maintenanceMode': d.get('maintenanceMode'),
+                         'hostCount': len([h for h in d.get('hostIds') or [] if view.patterns is None or h in view.hosts]),
+                         'vmCount': d.get('vmCount')})
+        # fullest first; unknown usage last; name breaks ties so pages are stable
+        rows.sort(key=lambda x: (x['usedPercent'] is None, -(x['usedPercent'] or 0), _norm(x['name']), x['id']))
+        if any(x['accessible'] is False for x in rows):
+            r['limitations'].append('an inaccessible datastore reports the capacity and free space vCenter saw last')
+        if view.restricted:
+            r['limitations'].append('datastores mounted on a host of the caller\'s clusters are listed; hostCount counts those hosts only')
+        r = self._with_errors(r, view, {d['id'] for d in stores})
+        return self._page(ctx, 'datastore_usage', args, r, rows, limit, True)
+
+    # ---- history ---------------------------------------------------------------------------------------------------
+
+    def _history_window(self, ctx: ToolContext, tool: str, args: dict[str, Any]) -> tuple[ParsedWindow, dict[str, Any] | None]:
+        """The window of a history call. A later page uses the window of the first page, kept in its cursor, so a
+        relative window ({"last": ...}) does not move between pages."""
+        now = now_ms()
+        if not args.get('cursor'):
+            return time_window(args['window'], self.cfg.events.maxWindowDays, now), None
+        _, state = ctx.cursors.decode_state(args['cursor'], ctx.caller.name, tool, args, now)
+        try:
+            s, e, req_end, clipped = state['w']  # type: ignore[index]
+            b = state.get('b')  # type: ignore[union-attr]
+            z = state.get('z', 0)  # type: ignore[union-attr]
+            v = state.get('v')  # type: ignore[union-attr]
+            lost = state.get('L')  # type: ignore[union-attr]
+            ok = (v is None or isinstance(v, str)) and all(isinstance(x, int) and not isinstance(x, bool) for x in (s, e, req_end, z)) and isinstance(clipped, bool) \
+                and (b is None or (isinstance(b, list) and len(b) == 3 and isinstance(b[0], str) and isinstance(b[1], int))) \
+                and (lost is None or (isinstance(lost, list) and len(lost) == 2 and all(isinstance(x, str) for x in lost)))
+        except (TypeError, KeyError, ValueError):
+            ok = False
+        if not ok:
+            raise ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid; run the query again without a cursor')
+        w = ParsedWindow({'start': iso_ms(s), 'end': iso_ms(req_end)}, {'start': iso_ms(s), 'end': iso_ms(e)}, s, e, clipped)
+        return w, state
+
+    def _history_result(self, ctx: ToolContext, api: str, w: ParsedWindow, oldest: str | None, oldest_read: bool,
+                        what: str, restricted: bool) -> tuple[dict[str, Any], bool]:
+        """The window and coverage of an event or task read; returns (result, coverage complete).
+
+        The oldest record vCenter keeps is read without the caller's scope, so it may be one the caller may not see: a
+        limited caller is told whether the window is covered, never that record's time."""
+        r = self._init(ctx, api)
+        r['time'] = {'kind': 'window', 'window': {'requested': w.requested, 'effective': w.effective, 'timezone': 'UTC'}}
+        r['coverage']['source'] = 'full'
+        complete = True
+        if w.clipped:
+            r['limitations'].append('the window ended in the future; it was read up to the time of the first page')
+        if not oldest_read:
+            complete = False
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'how far back vCenter keeps history could not be checked'
+            r['limitations'].append('how far back vCenter keeps history could not be checked in time')
+        elif oldest is None:
+            complete = False
+            r['status'] = 'partial'
+            r['coverage']['source'] = 'unknown'
+            r['coverage']['reason'] = f'vCenter keeps no {what} at all'
+            r['limitations'].append(f'vCenter returned no {what} at all, so whether it keeps history for this window is not known')
+        elif oldest > w.requested['start']:
+            complete = False
+            r['coverage']['source'] = 'partial'
+            if restricted:
+                r['coverage']['reason'] = 'vCenter no longer keeps the history of the start of this window'
+                r['limitations'].append(f'vCenter no longer keeps the {what} of the start of this window; '
+                                        f'{what} of an early part of it are not known')
+            else:
+                r['coverage']['reason'] = f'vCenter keeps history only from {oldest}'
+                r['limitations'].append(f'vCenter keeps history only from {oldest}; {what} before that are not known')
+        r['time']['dataRange'] = {'first': None if restricted else oldest, 'last': None}
+        return r, complete
+
+    async def _history_page(self, ctx: ToolContext, tool: str, args: dict[str, Any], api: str, what: str, time_field: str,
+                            w: ParsedWindow, state: dict[str, Any] | None, notes: list[str],
+                            fetch: Any, keep: Any, finish: Any = None) -> dict[str, Any]:
+        """One page of a history tool, oldest first.
+
+        The collector is read oldest first (as vCenter keeps it) in batches of at most events.maxRead records, each
+        batch starting right after the last record read. Each record is judged by `keep` (scope and filters; None =
+        left out). Within one call, reading goes on batch after batch (also past batches whose records are all left out)
+        until the page holds `limit` records, the window end is passed, the source has no more, or the time is nearly
+        up. The cursor then holds the last record read (encrypted: it may be one the caller may not see), so the next
+        page starts right after it: paging never skips or repeats a record. Three calls in a row that read nothing end
+        the paging, with the part of the window not read named.
+        """
+        limit = self._limit(args)
+        restricted = ctx.caller.scope_patterns(SCOPE) is not None
+        after: HistoryKey | None = tuple(state['b']) if state and state.get('b') else None  # type: ignore[assignment]
+        # a part of the window vCenter removed while earlier pages were read: [after the last record delivered, up to
+        # the oldest record vCenter kept then]; kept to the last page
+        lost: list[Any] | None = state.get('L') if state else None
+        stalls = int(state.get('z', 0)) if state else 0
+        # time of the last record delivered to the caller: the only position named in the text (the last record read
+        # may be one the caller may not see)
+        shown: str | None = state.get('v') if state else None
+        deadline = time.monotonic() + ctx.remaining_ms() / 1000
+        # a batch must end before the call does, so what was read is still delivered with a cursor
+        margin = max(0.5, min(2.0, ctx.remaining_ms() / 10_000))
+        start, end = w.effective['start'], w.effective['end']
+        out: list[tuple[HistoryKey, dict[str, Any]]] = []
+        last = after
+        full = exhausted = False
+        stopped: str | None = None
+        oldest_now: str | None = None
+        oldest_now_read = False
+        first_batch = True
+        while True:
+            cur = last
+            begin = _parse_ms(cur[0]) if cur else w.start_ms
+            with_oldest = first_batch
+            batch_deadline = deadline - margin
+            left = batch_deadline - time.monotonic()
+            got: HistoryRead | None = None
+            if left > 0:
+                try:
+                    with anyio.move_on_after(left):
+                        got = await anyio.to_thread.run_sync(
+                            lambda: fetch(begin, w.end_ms, self.cfg.events.maxRead, batch_deadline, with_oldest, cur),
+                            abandon_on_cancel=True)
+                except ToolError as e:
+                    if e.code != 'timeout':
+                        raise
+            if got is None:
+                # the batch did not answer in time: the page ends with what was read before it
+                stopped = 'deadline'
+                break
+            read = got
+            if first_batch:
+                oldest_now, oldest_now_read, first_batch = read.oldest, read.oldest_read, False
+            for row in sorted(read.rows, key=lambda x: history_key(x, time_field)):
+                k = history_key(row, time_field)
+                if cur and k <= cur:
+                    continue
+                t = row.get(time_field)
+                if isinstance(t, str) and t >= end:
+                    exhausted = True
+                    break
+                if len(out) == limit:
+                    full = True
+                    break
+                last = k
+                if not isinstance(t, str) or t < start:
+                    continue
+                kept = keep(row)
+                if kept is not None:
+                    out.append((k, kept))
+            stopped = read.stopped
+            if full or exhausted:
+                break
+            if stopped is None:
+                exhausted = True
+                break
+            if stopped == 'deadline' or last == cur or time.monotonic() > deadline - 1.5:
+                break
+        first_page = state is None
+        oldest, oldest_read = (oldest_now, oldest_now_read) if first_page else (state.get('o'), bool(state.get('or')))
+        r, complete = self._history_result(ctx, api, w, oldest, oldest_read, what, restricted)
+        r['limitations'] = notes + r['limitations']
+        # vCenter removed records while the pages were read: its oldest record moved past the last record delivered, or
+        # it keeps none at all now although it kept some when the paging began (then all of the rest may be missing)
+        removed_to = None
+        if not first_page and oldest_now_read:
+            if oldest_now is None and oldest is not None:
+                removed_to = end
+            elif oldest_now and oldest_now > (shown or start):
+                removed_to = oldest_now
+        if removed_to:
+            # judged from the last record delivered, not the last one read, so this says nothing about records the
+            # caller may not see (it may also be set when the removed ones had already been read)
+            gap_from = lost[0] if lost else (shown or start)
+            lost = [gap_from, max(removed_to, lost[1]) if lost else removed_to]
+        if lost:
+            complete = False
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = f'vCenter removed old {what} while the pages were read'
+            if restricted:
+                r['limitations'].append(f'vCenter removed old {what} while the pages were read: {what} after {lost[0]} '
+                                        'and before the oldest one vCenter still kept may be missing')
+            else:
+                r['limitations'].append(f'vCenter removed old {what} while the pages were read: {what} after {lost[0]} '
+                                        f'and before {lost[1]} may be missing')
+        more = not exhausted
+        progressed = last != after
+        give_up = False
+        if more and not progressed:
+            stalls += 1
+            r['coverage']['truncated']['byTime'] = True
+            gap = f'after {shown} up to {end}' if shown else f'from {start} up to {end}'
+            if stalls >= 3:
+                give_up = True
+                r['limitations'].append(f'reading made no progress in {stalls} calls in a row, so paging ends here; '
+                                        f'{what} {gap} may not all have been read')
+            else:
+                r['limitations'].append(f'no {what} could be read before the time limit; call again with nextCursor '
+                                        f'({what} {gap} may not all have been read yet)')
+        else:
+            stalls = 0
+        delivered = int(state.get('d', 0)) if state else 0
+        times = [row.get(time_field) for _, row in out]
+        total = delivered + len(out)
+        r['facts'] = [row for _, row in out]
+        r['count'] = exact_count(total, 'rows') if complete and not more else lower_bound_count(total, 'rows')
+        if more and progressed and not full:
+            # the page ended on the time limit, not on `limit`
+            r['coverage']['truncated']['byTime'] = True
+        if more and progressed:
+            r['limitations'].append(f'more {what} may follow in this window: call again with nextCursor (the next page '
+                                    f'starts right after the last {what[:-1]} read, so none is skipped or repeated)')
+        if delivered:
+            r['limitations'].append(f'this page continues an earlier one: {delivered} {what} were on earlier pages')
+        if finish:
+            finish(r)
+        now = now_ms()
+
+        def cursor_for(n: int) -> str | None:
+            if n < len(out):
+                b: HistoryKey | None = out[n - 1][0]
+            elif more and not give_up:
+                b = last
+            else:
+                return None
+            st = {'w': [w.start_ms, w.end_ms, _parse_ms(w.requested['end']), w.clipped], 'b': list(b) if b else None,
+                  'o': oldest, 'or': oldest_read, 'd': delivered + n, 'z': stalls if n == len(out) else 0,
+                  'v': times[n - 1] if n else shown, 'L': lost}
+            return ctx.cursors.encode(ctx.caller.name, tool, args, 0, now, st)
+
+        return fit_page(r, ctx.max_response_bytes, cursor_for)
+
+    async def recent_vm_moves(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'EventManager'
+        self._limit(args)
+        w, state = self._history_window(ctx, 'recent_vm_moves', args)
+        vm_id: str | None = None
+        by_name: str | None = None
+        view: View | None = None
+        notes: list[str] = []
+        if 'vm' in args:
+            view = await self._snapshot(ctx, {'vms'})
+            matches, value = _match_vm(view, args['vm'])
+            if len(matches) > 1:
+                r = self._err(ctx, api, 'ambiguous', 'multiple_assets',
+                              f'{len(matches)} VMs match "{value}"; ask which one is meant, then use its id',
+                              limitations=view.scope_notes())
+                r['facts'] = [{**_vm_brief(view, v), 'matchedBy': by} for v, by in matches[:CANDIDATES]]
+                return r
+            if matches:
+                vm_id = matches[0][0]['id']
+            elif MOREF['vm'].fullmatch(value.strip()):
+                vm_id = value.strip()
+                notes.append('this VM id is not in vCenter now (or not visible to the caller); its events are listed if vCenter still has them')
+            else:
+                by_name = _norm(value)
+                notes.append('no VM with this name is in vCenter now (or visible to the caller); events are matched by '
+                             'the name the VM had at the time of each event')
+        cluster = _norm(plain_text(args['cluster'], 'cluster', 80)) if 'cluster' in args else None
+        if view is None:
+            view = await self._snapshot(ctx, set())
+        v = view
+
+        def keep(e: dict[str, Any]) -> dict[str, Any] | None:
+            # the caller sees an event when its cluster (or the cluster it left) is in scope
+            if v.restricted and not (v.cluster_name_ok(e.get('cluster')) or v.cluster_name_ok(e.get('sourceCluster'))):
+                return None
+            if cluster and cluster not in (_norm(e.get('cluster')), _norm(e.get('sourceCluster'))):
+                return None
+            if by_name and by_name not in (_norm(e.get('vmName')), _norm(e.get('oldName')), _norm(e.get('newName'))):
+                return None
+            return {**e, 'role': ROLE.get(e.get('type', ''), 'identity')}
+
+        def fetch(begin: int, end: int, n: int, deadline: float, with_oldest: bool, after: HistoryKey | None) -> HistoryRead:
+            return self.source.events(MOVE_TYPES, begin, end, vm_id, n, deadline, with_oldest, after)
+
+        notes = view.scope_notes() + notes + [
+            'oldest first. landing: the VM arrived at or was started on "host"; created: the VM was made on "host"; '
+            'identity: removal or renaming']
+        return await self._history_page(ctx, 'recent_vm_moves', args, api, 'events', 'time', w, state, notes, fetch, keep)
+
+    async def recent_tasks(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        api = 'TaskManager'
+        self._limit(args)
+        w, wstate = self._history_window(ctx, 'recent_tasks', args)
+        if 'vm' in args and 'host' in args:
+            raise ToolError('invalid_param', 'invalid_target', 'give vm or host, not both')
+        state = args.get('state')
+        # a limited caller needs the VMs of its clusters to see their tasks
+        restricted = ctx.caller.scope_patterns(SCOPE) is not None
+        view = await self._snapshot(ctx, {'vms'} if 'vm' in args or restricted else set())
+        entity: tuple[str, str] | None = None
+        if 'vm' in args:
+            vm, refused = self._one_vm(ctx, view, args['vm'], api)
+            if refused:
+                return refused
+            entity = ('vm', vm['id'])
+        elif 'host' in args:
+            hosts = _match_host(view, args['host'])
+            if len(hosts) != 1:
+                return self._err(ctx, api, 'not_found' if not hosts else 'ambiguous',
+                                 'not_in_inventory' if not hosts else 'multiple_assets',
+                                 'no ESXi host visible to this server has this name' if not hosts
+                                 else f'{len(hosts)} hosts match; use the full name or id', limitations=view.scope_notes())
+            entity = ('host', hosts[0]['id'])
+        vm_cluster = {v['id']: (view.cluster_of_host(view.host_of(v)) or {}).get('name') for v in view.vms}
+        counts = {'masked': 0, 'cut': 0}
+
+        def keep(t: dict[str, Any]) -> dict[str, Any] | None:
+            if state and t.get('state') != state:
+                return None
+            if view.restricted and not self._task_visible(view, t, vm_cluster):
+                return None
+            row = {k: v for k, v in t.items() if k != 'errorMessage'}
+            if self.cfg.freeText.taskMessages and t.get('errorMessage'):
+                red = redact_text(t['errorMessage'], self.cfg.freeText.maxBytes)
+                row['errorMessage'] = red.text
+                counts['masked'] += red.masked
+                counts['cut'] += red.cut
+            return row
+
+        def fetch(begin: int, end: int, n: int, deadline: float, with_oldest: bool, after: HistoryKey | None) -> HistoryRead:
+            return self.source.tasks(begin, end, entity, n, deadline, with_oldest, after)
+
+        notes = view.scope_notes() + ['oldest first; "queued" is when vCenter accepted the task']
+        if not self.cfg.freeText.taskMessages:
+            notes.append('task error messages are switched off on this server; errorType is still given')
+        def finish(r: dict[str, Any]) -> None:
+            # added before the page is fitted to the byte limit, so the notes count in it
+            if counts['masked']:
+                r['limitations'].append('credential-looking text was masked in error messages on this page')
+            if counts['cut']:
+                r['limitations'].append(f'error messages longer than {self.cfg.freeText.maxBytes} bytes were cut')
+
+        return await self._history_page(ctx, 'recent_tasks', args, api, 'tasks', 'queued', w, wstate, notes, fetch, keep,
+                                        finish)
+
+    @staticmethod
+    def _task_visible(view: View, t: dict[str, Any], vm_cluster: dict[str, Any]) -> bool:
+        eid, etype = t.get('entityId'), t.get('entityType')
+        if etype == 'VirtualMachine':
+            return eid in vm_cluster
+        if etype == 'HostSystem':
+            return eid in view.hosts
+        if etype == 'ClusterComputeResource':
+            return eid in view.clusters
+        return False
+
+    # ---- definitions -----------------------------------------------------------------------------------------------
+
+    def defs(self) -> list[ToolDef]:
+        vm = _str('VM name, FQDN, guest host name, IPv4 address, VM id (vm-123) or instance UUID')
+        limit = {'type': 'integer', 'minimum': 1, 'maximum': self.cfg.maxPageRows, 'description': 'rows per page'}
+        cursor = _str('nextCursor of the previous page (same arguments otherwise)', 1024)
+        t = self.cfg.toolTimeoutMs
+        mk = lambda name, title, desc, schema, fn: ToolDef(  # noqa: E731
+            name=name, title=title, description=desc, input_schema=schema, system=SYSTEM, timeout_ms=t, handler=fn)
+        return [
+            mk('resolve_vm', 'Find a VM in vCenter',
+               'Find the VM a name, FQDN, guest host name, IPv4 address, VM id or instance UUID refers to, as vCenter sees it '
+               'now. Several matches give status "ambiguous" with the candidates; none gives "not_found".',
+               _obj({'vm': vm}, ['vm']), self.resolve_vm),
+            mk('vm_state', 'Current state of one VM',
+               'Power, connection and health state, VMware Tools, guest name and addresses, configured CPU and memory, '
+               'current usage and uptime of one VM, with its host and cluster, as vCenter sees it now.',
+               _obj({'vm': vm}, ['vm']), self.vm_state),
+            mk('vm_location', 'Where a VM runs now',
+               'The host, cluster and datastores of one VM now. For earlier placements use recent_vm_moves (vCenter events) '
+               'or the inventory history.', _obj({'vm': vm}, ['vm']), self.vm_location),
+            mk('host_state', 'Current state of one ESXi host',
+               'Connection, power, maintenance and health state, hardware size, current CPU and memory usage, uptime and VM '
+               'counts of one ESXi host, as vCenter sees it now.',
+               _obj({'host': _str('host name as registered in vCenter (FQDN, short name or IP) or host id (host-12)')}, ['host']),
+               self.host_state),
+            mk('cluster_summary', 'Summary of clusters',
+               'DRS and HA settings, host states, VM counts and CPU / memory totals and usage of one cluster or of every '
+               'cluster the caller may see.', _obj({'cluster': _str('cluster name (exact, case-insensitive); omit for all', 80)}, []),
+               self.cluster_summary),
+            mk('datastore_usage', 'Datastore capacity and usage',
+               'Capacity, free space, used and provisioned percent of datastores, fullest first; optionally one datastore or '
+               'the datastores of one cluster. Paged.',
+               _obj({'datastore': _str('datastore name', 200), 'cluster': _str('cluster name', 80), 'limit': limit,
+                     'cursor': cursor}, []), self.datastore_usage),
+            mk('recent_vm_moves', 'VM moves and starts from vCenter events',
+               'vCenter events that show where VMs went: migrations (manual, DRS, relocation), HA restarts, power-ons, '
+               'registrations, creations, removals and renames, oldest first, for a window. Optionally one VM (also one '
+               'that no longer exists, by the name it had) or one cluster. Only as far back as vCenter keeps events. Paged: '
+               'for the latest event, follow nextCursor to the last page or ask for a short window.',
+               _obj({'window': WINDOW_SCHEMA, 'vm': vm, 'cluster': _str('cluster name', 80), 'limit': limit, 'cursor': cursor},
+                    ['window']), self.recent_vm_moves),
+            mk('recent_tasks', 'Recent vCenter tasks',
+               'vCenter tasks queued in a window, oldest first: what was done, to which object, by whom, state and error. '
+               'Optionally one VM or one host, and one state. Paged: for the latest task, follow nextCursor to the last page '
+               'or ask for a short window.',
+               _obj({'window': WINDOW_SCHEMA, 'vm': vm, 'host': _str('host name or host id'),
+                     'state': {'type': 'string', 'enum': list(TASK_STATES)}, 'limit': limit, 'cursor': cursor}, ['window']),
+               self.recent_tasks),
+        ]
+
+
+def _sum(values: Any) -> int | None:
+    """Sum of the known values; None when any is unknown (a partial sum would look complete)."""
+    total = 0
+    for v in values:
+        if v is None:
+            return None
+        total += v
+    return total

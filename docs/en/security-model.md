@@ -24,6 +24,13 @@
 - `https` with certificate checks; plain `http` is accepted only for a loopback host. A private CA is given with `NODE_EXTRA_CA_CERTS`.
 - The Prometheus admin API must be off on the source side; the server never calls it.
 
+<a id="vmware-vcenter"></a>
+## vmware-vcenter
+
+- The tools use only the property collector over a container view and the event and task history collectors (see [accounts-and-permissions](accounts-and-permissions.md#vmware-vcenter)); the server calls no method that changes vCenter.
+- `https` with certificate and host name checks, always; a private CA in `vcenter.caFile`. Plain `http` is accepted only for a loopback host.
+- Events are returned as fixed fields, never their message text. Task error messages are masked and capped (`freeText`), or switched off.
+
 <a id="callers"></a>
 ## Caller authorization
 

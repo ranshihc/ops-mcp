@@ -81,6 +81,36 @@ jobs:
         env:
           PROMTEST_URL: http://127.0.0.1:9090
 
+  # the Python tests (shared-py, vmware-vcenter), with vcsim, the vCenter simulator of govmomi, on the container loopback
+  python:
+    runs-on: ubuntu-24.04
+    env:
+      PY_IMAGE: python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+      UV_IMAGE: ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af
+      VCSIM_IMAGE: vmware/vcsim@sha256:fd9c76af1d8188fb9b1aadd71ca3c5e6598d42cad3e8bbe76e21e9b88523431d
+      GOVC_IMAGE: vmware/govc@sha256:595ab2a21d0e1b9bed2ca5478570e8a2865a0c4992808075f20b45937452ffab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: take uv, vcsim and govc out of their pinned images
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          for pair in "$UV_IMAGE /uv" "$VCSIM_IMAGE /vcsim" "$GOVC_IMAGE /govc"; do
+            set -- $pair; id=$(docker create "$1"); docker cp "$id:$2" "$RUNNER_TEMP/bin/"; docker rm "$id" >/dev/null
+          done
+      - name: pytest (the locked dependencies, vcsim on loopback)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/bin:/opt/bin:ro" \
+            -e OPS_MCP_VCSIM_URL=http://127.0.0.1:8989 -e OPS_MCP_GOVC=/opt/bin/govc -e UV_PYTHON_DOWNLOADS=never \
+            "$PY_IMAGE" sh -ec '
+              cp -a /src /w && cd /w
+              /opt/bin/vcsim -l 127.0.0.1:8989 -tls=false -username u -password p -cluster 2 -host 2 -standalone-host 1 \
+                -vm 2 -ds 1 -api-version 7.0 >/tmp/vcsim.log 2>&1 &
+              /opt/bin/uv sync --frozen --all-packages --python /usr/local/bin/python3
+              for i in $(seq 100); do python3 -c "import socket;socket.create_connection((\"127.0.0.1\",8989),1)" 2>/dev/null && break; sleep 0.1; done
+              /opt/bin/uv run --frozen --no-sync pytest -rs'
+
   gitleaks:
     runs-on: ubuntu-24.04
     steps:
@@ -98,7 +128,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        server: [inventory-sql, prometheus-metrics]
+        server: [inventory-sql, prometheus-metrics, vmware-vcenter]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

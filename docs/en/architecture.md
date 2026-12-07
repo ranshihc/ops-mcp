@@ -20,7 +20,7 @@
 ## Authorization
 
 - `tools`: the tool names a caller may list and call (`*` = all). Tools not granted are not even listed; calling one gives `denied` / `tool_not_granted`.
-- `scopes`: data scopes by kind, as glob patterns (`*` is the only wildcard, case-insensitive). A missing kind means no access. Each server documents its kinds: `views` for `inventory-sql`, `targets` for `prometheus-metrics`.
+- `scopes`: data scopes by kind, as glob patterns (`*` is the only wildcard, case-insensitive). A missing kind means no access. Each server documents its kinds: `views` for `inventory-sql`, `targets` for `prometheus-metrics`, `clusters` for `vmware-vcenter`.
 - `common.disabledTools` switches tools off for every caller.
 
 <a id="limits"></a>
@@ -44,4 +44,9 @@ One JSON line per call to `common.auditFile` (a file created with mode `0600`, o
 <a id="paging"></a>
 ## Paging
 
-List tools return `nextCursor`. A cursor is signed with the key in `common.cursorKeyFile` and bound to the caller, the tool, the query and an expiry (`common.cursorTtlSeconds`, default 600). A cursor from another caller, for another query, expired or altered gives `invalid_param` (`cursor_mismatch`, `cursor_expired`, `cursor_invalid`).
+List tools return `nextCursor`. A cursor is signed with the key in `common.cursorKeyFile` and bound to the caller, the tool, the query and an expiry (`common.cursorTtlSeconds`, default 600). A cursor from another caller, for another query, expired or altered gives `invalid_param` (`cursor_mismatch`, `cursor_expired`, `cursor_invalid`). A tool that reads its source in order (the vCenter history tools) keeps in the cursor where the read stopped and the window of the first page, so the next page continues from the source itself and no record is skipped or repeated (`schema/cursor.schema.json`, field `k`). That position may name a record the caller may not see, so `k` is encrypted with a key derived from the cursor key (HMAC-SHA256 in counter mode, a random nonce per cursor) and covered by the signature.
+
+<a id="python"></a>
+## Python servers
+
+Servers whose best client library is in Python (`vmware-vcenter`, through pyVmomi) use `shared-py`, the Python counterpart of `shared`. It gives the same HTTP service, authentication, authorization, audit lines, limits, cursors and result format: a cursor or a result is the same bytes from either, and the tests of both check the same cases. The source library runs in a worker thread; the tool deadline cancels the wait, and the source operation has its own socket timeout.

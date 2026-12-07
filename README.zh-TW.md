@@ -7,14 +7,15 @@
 <a id="status"></a>
 ## 目前狀態
 
-開發中。階段 1 包含共用程式庫與兩個 server：
+開發中。目前已有共用程式庫（TypeScript 與 Python）與三個 server：
 
 | server | 來源 | tool |
 |---|---|---|
 | `inventory-sql` | 資產清冊的 PostgreSQL view | `resolve_asset`、`list_assets`、`count_assets`、`asset_relations`、`location_history`、`host_vm_history` |
 | `prometheus-metrics` | Prometheus HTTP API | `metric_stats`、`metric_rank`、`target_list` |
+| `vmware-vcenter` | VMware vCenter（vSphere API） | `resolve_vm`、`vm_state`、`vm_location`、`host_state`、`cluster_summary`、`datastore_usage`、`recent_vm_moves`、`recent_tasks` |
 
-規劃中：`vmware-vcenter`、`nutanix-prism`、`hpe-ilo`、`windows-ad`、`elastic-logs`、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
+規劃中：`nutanix-prism`、`hpe-ilo`、`windows-ad`、`elastic-logs`、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
 
 <a id="how-it-works"></a>
 ## 運作方式
