@@ -8,7 +8,10 @@ import { CursorCodec } from '../src/cursor.ts';
 
 const root = new URL('../../', import.meta.url);
 const codes = JSON.parse(readFileSync(new URL('schema/reason-codes.json', root), 'utf8')) as Record<string, string[] | string>;
-const sources = ['shared/src/', 'servers/inventory-sql/src/', 'servers/prometheus-metrics/src/']
+// every TypeScript server (a server whose src holds .ts files) is scanned
+const tsDirs = ['shared/src/', ...readdirSync(new URL('servers/', root)).map((s) => `servers/${s}/src/`)]
+  .filter((d) => existsSync(new URL(d, root)) && readdirSync(new URL(d, root)).some((f) => f.endsWith('.ts')));
+const sources = tsDirs
   .flatMap((d) => readdirSync(new URL(d, root)).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(d + f, root), 'utf8')))
   .join('\n');
 // Python sources count as users of a listed code (shared-py/tests/test_codes.py checks that their codes are listed)
@@ -34,7 +37,9 @@ test('every reason code in the sources is listed under its status, and every lis
 test('cursor payload matches schema/cursor.schema.json', () => {
   const ajv = new Ajv2020({ strict: false });
   const validate = ajv.compile(JSON.parse(readFileSync(new URL('schema/cursor.schema.json', root), 'utf8')));
-  const cur = new CursorCodec('k'.repeat(40), 600).encode('caller-a', 'list_assets', { view: 'vms', limit: 5 }, 10);
-  const payload = JSON.parse(Buffer.from(cur.split('.')[0]!, 'base64url').toString('utf8'));
-  assert.ok(validate(payload), JSON.stringify(validate.errors));
+  const codec = new CursorCodec('k'.repeat(40), 600);
+  for (const cur of [codec.encode('caller-a', 'list_assets', { view: 'vms', limit: 5 }, 10), codec.encode('caller-a', 'iml_events', { target: 'x' }, 0, Date.now(), { v: 1, i: 3 })]) {
+    const payload = JSON.parse(Buffer.from(cur.split('.')[0]!, 'base64url').toString('utf8'));
+    assert.ok(validate(payload), JSON.stringify(validate.errors));
+  }
 });

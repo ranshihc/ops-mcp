@@ -18,7 +18,7 @@ updates:
     groups:
       actions-all: { patterns: ['*'] }
   - package-ecosystem: docker
-    directories: [/servers/inventory-sql, /servers/prometheus-metrics, /servers/vmware-vcenter]
+    directories: [/servers/inventory-sql, /servers/prometheus-metrics, /servers/vmware-vcenter, /servers/nutanix-prism, /servers/hpe-ilo]
     schedule: { interval: weekly }
     groups:
       base-images: { patterns: ['*'] }

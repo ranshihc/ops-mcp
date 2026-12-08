@@ -5,6 +5,8 @@
 !shared/src/**
 !servers/inventory-sql/src/**
 !servers/prometheus-metrics/src/**
+!servers/nutanix-prism/src/**
+!servers/hpe-ilo/src/**
 !pyproject.toml
 !uv.lock
 !.python-version

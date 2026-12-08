@@ -20,7 +20,7 @@
 ## Authorization
 
 - `tools`: the tool names a caller may list and call (`*` = all). Tools not granted are not even listed; calling one gives `denied` / `tool_not_granted`.
-- `scopes`: data scopes by kind, as glob patterns (`*` is the only wildcard, case-insensitive). A missing kind means no access. Each server documents its kinds: `views` for `inventory-sql`, `targets` for `prometheus-metrics`, `clusters` for `vmware-vcenter`.
+- `scopes`: data scopes by kind, as glob patterns (`*` is the only wildcard, case-insensitive). A missing kind means no access. Each server documents its kinds: `views` for `inventory-sql`, `targets` for `prometheus-metrics`, `clusters` for `vmware-vcenter` and `nutanix-prism`, `targets` (iLO names) for `hpe-ilo`.
 - `common.disabledTools` switches tools off for every caller.
 
 <a id="limits"></a>

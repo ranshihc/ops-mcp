@@ -75,4 +75,4 @@
 | `unsupported` | `no_matching_fields`、`metric_not_in_layer` |
 | `not_found` | `not_in_inventory`、`not_in_history`、`no_relation`、`unknown_target`、`no_data` |
 | `ambiguous` | `multiple_assets`、`multiple_targets`、`matched_outside_window` |
-| `failed` | `source_unreachable`、`source_permission_denied`、`source_schema_mismatch`、`source_shape`、`source_error`、`source_response_too_large`、`row_too_large`、`write_refused`、`timeout`、`internal_error` |
+| `failed` | `source_unreachable`、`source_permission_denied`、`source_schema_mismatch`、`source_shape`、`source_error`、`source_response_too_large`、`row_too_large`、`write_refused`、`source_identity`、`source_redirect`、`target_busy`、`timeout`、`internal_error` |

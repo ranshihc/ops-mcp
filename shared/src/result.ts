@@ -166,6 +166,37 @@ export function fitPage(page: ToolResult, maxBytes: number, cursorFor: (kept: nu
   return make(k);
 }
 
+/**
+ * Fit a result whose cursor resumes reading the source (it does not depend on which rows are shown): rows that do not
+ * fit are dropped as in fitToBytes, but the cursor stays, because the counts it carries already include those rows.
+ */
+export function fitKeepingResume(result: ToolResult, maxBytes: number): ToolResult {
+  const cursor = result.nextCursor;
+  if (cursor === null) return fitToBytes(result, maxBytes);
+  const fitted = fitToBytes({ ...result, nextCursor: null }, Math.max(1, maxBytes - cursor.length - 32));
+  return { ...fitted, nextCursor: cursor };
+}
+
+/**
+ * Fit a result whose rows, counts and cursor all depend on how many rows are delivered: `build(k)` returns the whole
+ * result (status settled) when only the first k of `total` rows are delivered, with the cursor that goes on after the
+ * k-th row. The largest k that fits the byte budget is delivered, so a later part never skips a row that was cut. A
+ * single row larger than the whole budget cannot be delivered: that is a failed result asking for fewer fields.
+ */
+export function fitBuilt(total: number, maxBytes: number, build: (k: number) => ToolResult): ToolResult {
+  const make = (k: number) => stripControl(build(k)) as ToolResult;
+  const full = make(total);
+  if (byteSize(full) <= maxBytes) return full;
+  const k = largestFitting(total, (n) => byteSize(make(n)) <= maxBytes);
+  if (k === 0 && total > 0) {
+    return errorResult({ requestId: full.requestId, system: full.source.system, ...(full.source.api ? { api: full.source.api } : {}) },
+      'failed', 'row_too_large', `one record is larger than the ${maxBytes}-byte response limit; ask for fewer fields`);
+  }
+  const r = make(k);
+  // a result whose cursor is longer than the budget itself still cannot be sent whole
+  return byteSize(r) <= maxBytes ? r : fitToBytes(r, maxBytes);
+}
+
 /** Status after the coverage is known: anything truncated or not fully covered is partial. */
 export function settleStatus(r: ToolResult): ToolResult {
   if (r.status !== 'ok') return r;

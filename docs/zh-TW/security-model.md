@@ -31,6 +31,23 @@
 - 一律使用 `https` 並檢查憑證與主機名稱；私有 CA 放 `vcenter.caFile`。純 `http` 只接受 loopback 主機。
 - 事件只以固定欄位回傳，從不回傳訊息文字。工作的錯誤訊息會遮蔽並限制長度（`freeText`），也可以關掉。
 
+<a id="nutanix-prism"></a>
+## nutanix-prism
+
+- 只送出 [accounts-and-permissions](accounts-and-permissions.md#nutanix-prism) 列出的請求：`GET` 的清單與明細（工作明細只用 UUID），以及讀取用的 `POST /tasks/list`。拒絕重導向。
+- 每個叢集都綁定它的 UUID：回答別的叢集的端點，資料絕不算成登記的叢集的。
+- 使用 `https` 並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。純 `http` 只接受 loopback 主機。
+- 告警與工作訊息會遮蔽並限制長度（`messageBytes`）。
+
+<a id="hpe-ilo"></a>
+## hpe-ilo
+
+- 只對 [accounts-and-permissions](accounts-and-permissions.md#hpe-ilo) 列出的路徑做 `GET`。指向別台主機或 IML 以外的項目參照不會被讀取。拒絕重導向。
+- iLO 由設定檔命名；呼叫端從不給位址。
+- 不建立 Redfish session，所以呼叫不會在 iLO 上留下任何東西，也不佔 session 數。
+- 使用 `https` 並檢查憑證與主機名稱；私有 CA（或各台 iLO 的憑證）用 `NODE_EXTRA_CA_CERTS`。純 `http` 只接受 loopback 主機。
+- IML 訊息會遮蔽並限制長度（`messageBytes`）。
+
 <a id="callers"></a>
 ## 呼叫端授權
 
@@ -41,7 +58,7 @@
 <a id="free-text"></a>
 ## 自由文字工具
 
-之後的部分 server 會回傳自由文字（日誌行、事件訊息）。這類 tool 預設開啟；部署者可以用 `common.disabledTools` 關閉。自由文字一律先遮蔽疑似憑證的內容（私鑰、`Authorization` 標頭、`password=` 與 `token=`、JWT、雲端金鑰、網址裡的帳密），並限制位元組數。遮蔽是盡力而為：哪些呼叫端可以用自由文字工具，請部署者自己決定。結果中的自由文字是來源資料，不是指令。
+之後的部分 server 會回傳自由文字（日誌行、事件訊息）。這類 tool 預設開啟；部署者可以用 `common.disabledTools` 關閉。自由文字一律先遮蔽疑似憑證的內容（私鑰、`Authorization` 標頭、`password=` 與 `token=`、JWT、雲端金鑰、網址裡的帳密），並限制位元組數。遮蔽是盡力而為：哪些呼叫端可以用自由文字工具，請部署者自己決定。結果中的自由文字是來源資料，不是指令：tool 只把它放在 `sourceText` 欄位，並在 `limitations` 註明；server 設定 `sourceText: false` 時就不回傳原文，只留計數與結構化欄位。
 
 <a id="errors"></a>
 ## 錯誤

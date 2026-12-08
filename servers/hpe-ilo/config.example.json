@@ -1,0 +1,40 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "targets": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["iml_events", "roster_events", "server_health"], "scopes": { "targets": ["ilo-web-*"] } }
+    ]
+  },
+  "ilo": {
+    "usernameFile": "/run/secrets/ops-mcp-ilo-user",
+    "passwordFile": "/run/secrets/ops-mcp-ilo-password",
+    "requestTimeoutMs": 15000,
+    "maxResponseBytes": 20000000,
+    "pageSize": 200,
+    "maxPages": 10,
+    "maxQueryPages": 200,
+    "maxRefs": 200,
+    "minValidYear": 2005,
+    "concurrency": 4
+  },
+  "targets": {
+    "ilo-web-01": { "url": "https://ilo-web-01.example.local", "description": "web server 1" },
+    "ilo-web-02": { "url": "https://ilo-web-02.example.local" },
+    "ilo-db-01": { "url": "https://ilo-db-01.example.local" }
+  },
+  "groups": {
+    "web": ["ilo-web-01", "ilo-web-02"],
+    "all": ["ilo-web-01", "ilo-web-02", "ilo-db-01"]
+  },
+  "maxBatchTargets": 20,
+  "maxWindowDays": 366,
+  "maxRows": 100,
+  "messageBytes": 500,
+  "toolTimeoutMs": 30000
+}

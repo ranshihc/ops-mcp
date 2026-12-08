@@ -9,7 +9,7 @@ Do not attach every server to one assistant. Example sets:
 
 - assets and placement: `inventory-sql` with the virtualization servers;
 - accounts: the directory and log servers;
-- host health: logs, `prometheus-metrics` and the hardware server;
+- host health: logs, `prometheus-metrics` and `hpe-ilo`;
 - container platforms: the Kubernetes and Rancher servers.
 
 <a id="names"></a>

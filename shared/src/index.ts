@@ -6,4 +6,5 @@ export * from './authz.ts';
 export * from './cursor.ts';
 export * from './redact.ts';
 export * from './audit.ts';
+export * from './http.ts';
 export * from './server.ts';
