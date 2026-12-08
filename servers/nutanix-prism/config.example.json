@@ -1,0 +1,32 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "clusters": ["*"] } },
+      { "name": "team-a", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["host_state", "vm_state", "alerts"], "scopes": { "clusters": ["prod-a"] } }
+    ]
+  },
+  "prism": {
+    "usernameFile": "/run/secrets/ops-mcp-prism-user",
+    "passwordFile": "/run/secrets/ops-mcp-prism-password",
+    "requestTimeoutMs": 15000,
+    "maxResponseBytes": 20000000,
+    "pageSize": 100,
+    "maxPages": 50,
+    "maxTasks": 5000,
+    "maxSubtaskReads": 20
+  },
+  "clusters": {
+    "prod-a": { "url": "https://prism-a.example.local:9440", "clusterUuid": "00000000-0000-4000-8000-00000000000a", "description": "first production cluster" },
+    "prod-b": { "url": "https://prism-b.example.local:9440", "clusterUuid": "00000000-0000-4000-8000-00000000000b" }
+  },
+  "maxWindowDays": 31,
+  "maxRows": 100,
+  "messageBytes": 500,
+  "toolTimeoutMs": 30000
+}

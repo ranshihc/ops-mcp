@@ -32,6 +32,10 @@ docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t op
 | Prometheus token | 選用，給需要認證的代理 | `prometheus.bearerTokenFile` |
 | vCenter 使用者名稱 | 唯讀 vCenter 帳號的使用者 | `vcenter.userFile` |
 | vCenter 密碼 | 該帳號的密碼 | `vcenter.passwordFile` |
+| Prism 使用者名稱 | Prism Viewer 帳號的使用者 | `prism.usernameFile` |
+| Prism 密碼 | 該帳號的密碼 | `prism.passwordFile` |
+| iLO 使用者名稱 | 只有 Login 權限的 iLO 帳號的使用者 | `ilo.usernameFile` |
+| iLO 密碼 | 該帳號的密碼 | `ilo.passwordFile` |
 
 產生呼叫端 token 與它的雜湊：
 
@@ -83,6 +87,20 @@ docker run -d --name ops-mcp-vmware-vcenter --read-only --cap-drop ALL --securit
 ```
 
   vCenter 憑證由私有 CA 簽發時，把 CA 的 PEM 檔放在設定目錄，並設定 `vcenter.caFile`（例如 `/config/vcenter-ca.pem`）。
+- `nutanix-prism` 與 `hpe-ilo` 也用同樣的方式啟動，另外掛各自的使用者名稱與密碼檔（`/run/secrets/ops-mcp-prism-user` 與 `/run/secrets/ops-mcp-prism-password`，或 `/run/secrets/ops-mcp-ilo-user` 與 `/run/secrets/ops-mcp-ilo-password`，和它們的 `config.example.json` 一致）。私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供：
+
+```sh
+docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8084:8080 \
+  -e NODE_EXTRA_CA_CERTS=/config/ilo-ca.pem \
+  -v /srv/ops-mcp/hpe-ilo/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/ilo-user:/run/secrets/ops-mcp-ilo-user:ro \
+  -v /srv/ops-mcp/secrets/ilo-password:/run/secrets/ops-mcp-ilo-password:ro \
+  ops-mcp-hpe-ilo
+```
+
+  iLO 出廠常是自簽憑證。請換成你們 CA 簽發的憑證，或把每台 iLO 的憑證放進 PEM 檔；server 從不關閉憑證檢查。
 
 <a id="same-host-http"></a>
 ## 同一台主機上以 http 連 Prometheus

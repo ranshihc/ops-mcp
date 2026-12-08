@@ -55,6 +55,11 @@ OPS_MCP_VCSIM_URL=http://127.0.0.1:8989 OPS_MCP_GOVC=govc uv run --frozen --no-s
 
 vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's event type filter leaves out power-on events raised through govc, its `VmMigratedEvent.host` is the source host (vCenter gives the destination), and its destroy task names an object pyVmomi cannot read (the tool answers `source_shape`). The rest of the behaviour is tested against a synthetic source (`fake_source.py`).
 
+<a id="fake-prism-ilo"></a>
+## Fake Prism and iLO
+
+`servers/nutanix-prism/tests/fake-prism.ts` pages hosts, VMs, alerts and tasks like Prism Element v2 (including the inclusive end of its alert range) over synthetic clusters. `servers/hpe-ilo/tests/fake-ilo.ts` serves the IML in the three shapes iLOs use (expanded `Members`, `Items`, bare references), a system and a chassis. Both record every request, so the tests check that only read requests on the documented paths reach the source; both can fail a page, answer with an error, redirect or hang. Among the cases: a wrong cluster UUID and rows of another cluster (Prism Element and Prism Central kept apart); for the iLO, paging interrupted, invalid times (`0000-…`, years before 2005, February 30), some iLOs failing, the per-call limit and the deadline.
+
 <a id="data"></a>
 ## Test data
 

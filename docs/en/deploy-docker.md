@@ -32,6 +32,10 @@ Put each secret in its own file and mount the files read-only, for example as Do
 | Prometheus token | optional, for an authenticating proxy | `prometheus.bearerTokenFile` |
 | vCenter user name | the user of the read-only vCenter account | `vcenter.userFile` |
 | vCenter password | its password | `vcenter.passwordFile` |
+| Prism user name | the user of the Prism Viewer account | `prism.usernameFile` |
+| Prism password | its password | `prism.passwordFile` |
+| iLO user name | the user of the iLO account with the Login privilege | `ilo.usernameFile` |
+| iLO password | its password | `ilo.passwordFile` |
 
 Create a caller token and its hash:
 
@@ -83,6 +87,20 @@ docker run -d --name ops-mcp-vmware-vcenter --read-only --cap-drop ALL --securit
 ```
 
   When the vCenter certificate is signed by a private CA, put the CA's PEM file in the configuration directory and set `vcenter.caFile` (for example `/config/vcenter-ca.pem`).
+- `nutanix-prism` and `hpe-ilo` are started the same way, with their user name and password files (`/run/secrets/ops-mcp-prism-user` and `/run/secrets/ops-mcp-prism-password`, or `/run/secrets/ops-mcp-ilo-user` and `/run/secrets/ops-mcp-ilo-password`, as in their `config.example.json`). A private CA is given with `NODE_EXTRA_CA_CERTS`:
+
+```sh
+docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1:8084:8080 \
+  -e NODE_EXTRA_CA_CERTS=/config/ilo-ca.pem \
+  -v /srv/ops-mcp/hpe-ilo/config:/config:ro \
+  -v /srv/ops-mcp/secrets/cursor-key:/run/secrets/ops-mcp-cursor-key:ro \
+  -v /srv/ops-mcp/secrets/ilo-user:/run/secrets/ops-mcp-ilo-user:ro \
+  -v /srv/ops-mcp/secrets/ilo-password:/run/secrets/ops-mcp-ilo-password:ro \
+  ops-mcp-hpe-ilo
+```
+
+  iLOs often come with self-signed certificates. Replace them with certificates from your CA, or put each iLO's certificate in the PEM file; the server never turns certificate checks off.
 
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host

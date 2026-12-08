@@ -81,3 +81,50 @@ Every call uses one session (`RetrieveServiceContent`, `Login`; `Logout` after `
 | `recent_tasks` | inventory pass; `CreateCollectorForTasks`, `RewindCollector`, `ReadNextTasks`, `DestroyCollector` | clusters, hosts (and VMs when `vm` is given); tasks | the cluster of the task's VM, host or cluster |
 
 Not given and never needed: any privilege beyond Read-only (power, migration, configuration, datastore browsing, console, guest operations, sessions of other users).
+
+<a id="nutanix-prism"></a>
+## nutanix-prism
+
+<a id="nutanix-prism-account"></a>
+### Prism account
+
+- A Prism Element user (local or from a directory) with the **Viewer** role on every cluster of the configuration. Viewer reads and changes nothing.
+- Put the user name and the password each in its own file, named by `prism.usernameFile` and `prism.passwordFile`. The same account is used for every cluster.
+
+<a id="nutanix-prism-tools"></a>
+### Per tool
+
+Every request carries HTTP Basic credentials; no session is created. Paths are under `/PrismGateway/services/rest/v2.0`.
+
+| tool | requests | caller scope (`clusters`) |
+|---|---|---|
+| `cluster_summary` | `GET /cluster`, `GET /hosts`, `GET /vms` | the cluster |
+| `host_state` | `GET /cluster`, `GET /hosts` | the cluster |
+| `vm_state` | `GET /cluster`, `GET /hosts`, `GET /vms` | the cluster |
+| `alerts` | `GET /cluster`, `GET /alerts` | the cluster |
+| `recent_tasks` | `GET /cluster`, `POST /tasks/list` (a read: Prism lists tasks with POST); `GET /tasks/{uuid}` for the subtasks of listed load-balancer (ADS) tasks (UUIDs only, at most `prism.maxSubtaskReads` per answer); `GET /vms` when `vm` is a name | the cluster |
+
+Every tool reads `GET /cluster` first to check that the endpoint answers for the registered cluster.
+
+Not given and never needed: any role above Viewer (Cluster Admin, User Admin), and any request other than these.
+
+<a id="hpe-ilo"></a>
+## hpe-ilo
+
+<a id="hpe-ilo-account"></a>
+### iLO account
+
+- A local iLO user (or a directory group mapped to an iLO role) with only the **Login** privilege. Login is enough to read the system, the chassis and the IML.
+- Do not give Remote Console, Virtual Media, Virtual Power and Reset, Host BIOS, Host NIC, Host Storage, Recovery Set, Configure iLO Settings or Administer User Accounts.
+- Put the user name and the password each in its own file, named by `ilo.usernameFile` and `ilo.passwordFile`. The same account is used for every iLO.
+
+<a id="hpe-ilo-tools"></a>
+### Per tool
+
+Every request is a `GET` with HTTP Basic credentials; no Redfish session is created.
+
+| tool | requests | caller scope (`targets`) |
+|---|---|---|
+| `iml_events`, `roster_events` | `GET /redfish/v1/Systems/1/LogServices/IML/Entries/` (with `$expand`, `$top`, `$skip`, or the iLO's own next-page link to the same collection), and each entry of that log when the iLO gives references only | the iLO name |
+| `server_health`, `power_state` | `GET /redfish/v1/Systems/1` | the iLO name |
+| `hardware_inventory` | `GET /redfish/v1/Systems/1`, `GET /redfish/v1/Chassis/1` | the iLO name |

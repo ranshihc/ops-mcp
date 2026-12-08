@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import {
   baseResult, errorResult, exactCount, lowerBoundCount, unknownCount, notApplicableCount, fitToBytes, settleStatus, stripControl,
+  fitBuilt,
 } from '../src/result.ts';
 import { nameOrIp, timeWindow, intInRange, oneOf } from '../src/params.ts';
 import { ToolError } from '../src/errors.ts';
@@ -191,4 +192,45 @@ test('runTool: denied, timeout, unexpected error, tool error, audit line', async
   assert.equal(lines.length, 6);
   assert.ok(lines.every((l) => l.requestId && l.caller && l.tool && l.status && typeof l.durationMs === 'number'));
   assert.ok(!readFileSync(cfg.auditFile, 'utf8').includes(TOKEN_ALL));
+});
+
+test('cursor: an encrypted resume state round-trips, is bound like the offset, and its plain text never shows', () => {
+  const c = new CursorCodec('k'.repeat(40), 600);
+  const args = { window: { last: '24h' } };
+  const state = { v: 1, p: { h: 40, nl: null }, names: 'out-of-scope-name' };
+  const cur = c.encode('ops', 'iml_events', args, 0, 1000, state);
+  assert.deepEqual(c.decodeState(cur, 'ops', 'iml_events', { ...args, cursor: cur }, 2000), { offset: 0, state });
+  const payload = JSON.parse(Buffer.from(cur.split('.')[0]!, 'base64url').toString('utf8'));
+  assert.equal(typeof payload.k, 'string');
+  assert.ok(!cur.includes('out-of-scope') && !Buffer.from(payload.k, 'base64url').toString('latin1').includes('out-of-scope'));
+  // a new nonce every time
+  assert.notEqual(c.encode('ops', 'iml_events', args, 0, 1000, state), cur);
+  const code = (fn: () => unknown) => { try { fn(); return 'none'; } catch (e) { return (e as ToolError).code; } };
+  assert.equal(code(() => c.decodeState(cur, 'other', 'iml_events', args, 2000)), 'cursor_mismatch');
+  assert.equal(code(() => new CursorCodec('j'.repeat(40), 600).decodeState(cur, 'ops', 'iml_events', args, 2000)), 'cursor_invalid');
+  const tampered = { ...payload, k: payload.k.slice(0, -2) + (payload.k.endsWith('A') ? 'BB' : 'AA') };
+  const body = Buffer.from(JSON.stringify(tampered)).toString('base64url');
+  assert.equal(code(() => c.decodeState(body + '.' + cur.split('.')[1], 'ops', 'iml_events', args, 2000)), 'cursor_invalid');
+  assert.equal(code(() => c.decodeState(Buffer.from('null').toString('base64url') + '.x', 'ops', 'iml_events', args, 2000)), 'cursor_invalid');
+  assert.equal(c.decodeState(c.encode('ops', 'list_assets', args, 5, 1000), 'ops', 'list_assets', args, 2000).state, null);
+});
+
+test('fitBuilt: the most rows that fit, with the cursor built for exactly those rows; one row too large fails', () => {
+  const build = (k: number) => {
+    const r = baseResult({ requestId: 'r', system: 's' });
+    r.facts = Array.from({ length: k }, (_, i) => ({ i, pad: 'x'.repeat(500) }));
+    r.nextCursor = k < 20 ? `after-${k}` : null;
+    r.count = exactCount(k);
+    return r;
+  };
+  const r = fitBuilt(20, 4096, build);
+  assert.ok(JSON.stringify(r).length <= 4096);
+  assert.ok(r.facts.length > 0 && r.facts.length < 20);
+  assert.equal(r.nextCursor, `after-${r.facts.length}`);
+  assert.equal(r.count.value, r.facts.length);
+  assert.equal(fitBuilt(2, 200_000, build).facts.length, 2);
+  const huge = fitBuilt(1, 4096, () => { const x = build(0); x.facts = [{ pad: 'y'.repeat(5000) }]; return x; });
+  assert.deepEqual([huge.status, huge.reason?.code], ['failed', 'row_too_large']);
+  assertSchema(r);
+  assertSchema(huge);
 });

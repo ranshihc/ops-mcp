@@ -81,3 +81,50 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 | `recent_tasks` | 清冊讀取；`CreateCollectorForTasks`、`RewindCollector`、`ReadNextTasks`、`DestroyCollector` | 叢集、主機（給了 `vm` 時加上 VM）；工作 | 工作對象（VM、主機或叢集）所屬的叢集 |
 
 沒有給、也從不需要：Read-only 以外的任何權限（電源、遷移、設定、瀏覽 datastore、主控台、guest 操作、其他使用者的 session）。
+
+<a id="nutanix-prism"></a>
+## nutanix-prism
+
+<a id="nutanix-prism-account"></a>
+### Prism 帳號
+
+- 一個 Prism Element 使用者（本機或目錄服務的帳號），在設定檔的每個叢集都具有 **Viewer** 角色。Viewer 只能讀，不能改任何東西。
+- 使用者名稱與密碼各放一個檔案，由 `prism.usernameFile` 與 `prism.passwordFile` 指定。所有叢集用同一個帳號。
+
+<a id="nutanix-prism-tools"></a>
+### 逐 tool
+
+每個請求都帶 HTTP Basic 帳密，不建立 session。路徑都在 `/PrismGateway/services/rest/v2.0` 底下。
+
+| tool | 請求 | 呼叫端範圍（`clusters`） |
+|---|---|---|
+| `cluster_summary` | `GET /cluster`、`GET /hosts`、`GET /vms` | 叢集 |
+| `host_state` | `GET /cluster`、`GET /hosts` | 叢集 |
+| `vm_state` | `GET /cluster`、`GET /hosts`、`GET /vms` | 叢集 |
+| `alerts` | `GET /cluster`、`GET /alerts` | 叢集 |
+| `recent_tasks` | `GET /cluster`、`POST /tasks/list`（讀取：Prism 用 POST 列出工作）；列出的負載平衡（ADS）工作的子工作用 `GET /tasks/{uuid}`（只送 UUID，每次回答最多 `prism.maxSubtaskReads` 個）；`vm` 是名稱時另加 `GET /vms` | 叢集 |
+
+每個 tool 都先讀 `GET /cluster`，確認端點回答的是登記的叢集。
+
+不給、也從不需要：Viewer 以上的角色（Cluster Admin、User Admin），以及這些以外的任何請求。
+
+<a id="hpe-ilo"></a>
+## hpe-ilo
+
+<a id="hpe-ilo-account"></a>
+### iLO 帳號
+
+- 一個只有 **Login** 權限的 iLO 本機使用者（或對應到 iLO 角色的目錄群組）。Login 就足以讀取系統、機箱與 IML。
+- 不要給 Remote Console、Virtual Media、Virtual Power and Reset、Host BIOS、Host NIC、Host Storage、Recovery Set、Configure iLO Settings 或 Administer User Accounts。
+- 使用者名稱與密碼各放一個檔案，由 `ilo.usernameFile` 與 `ilo.passwordFile` 指定。所有 iLO 用同一個帳號。
+
+<a id="hpe-ilo-tools"></a>
+### 逐 tool
+
+每個請求都是帶 HTTP Basic 帳密的 `GET`，不建立 Redfish session。
+
+| tool | 請求 | 呼叫端範圍（`targets`） |
+|---|---|---|
+| `iml_events`、`roster_events` | `GET /redfish/v1/Systems/1/LogServices/IML/Entries/`（帶 `$expand`、`$top`、`$skip`，或 iLO 自己指向同一集合的下一頁連結），以及 iLO 只給參照時，該日誌的每一筆項目 | iLO 名稱 |
+| `server_health`、`power_state` | `GET /redfish/v1/Systems/1` | iLO 名稱 |
+| `hardware_inventory` | `GET /redfish/v1/Systems/1`、`GET /redfish/v1/Chassis/1` | iLO 名稱 |

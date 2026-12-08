@@ -9,7 +9,7 @@
 
 - 資產與位置：`inventory-sql` 加上虛擬化的 server；
 - 帳號：目錄服務與日誌的 server；
-- 主機健康：日誌、`prometheus-metrics` 與硬體的 server；
+- 主機健康：日誌、`prometheus-metrics` 與 `hpe-ilo`；
 - 容器平台：Kubernetes 與 Rancher 的 server。
 
 <a id="names"></a>

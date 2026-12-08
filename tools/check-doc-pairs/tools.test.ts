@@ -19,6 +19,11 @@ test('scan: generic rules find private addresses, addresses, credentials; docume
   assert.deepEqual(rules('a.ts', 'docs 192.0.2.1 198.51.100.2 203.0.113.3 127.0.0.1 172.32.0.1'), []);
   assert.deepEqual(rules('a.ts', 'mail someone@corp' + '.example.com.tw'), ['email']);
   assert.deepEqual(rules('a.ts', '158132849+someone@users.noreply.github.com'), []);
+  // OData annotations (Redfish) are not addresses; an address at a domain named like one still is
+  assert.deepEqual(rules('a.ts', "body['Members@odata.count'] and Members@odata.nextLink"), []);
+  assert.deepEqual(rules('a.ts', 'mail ops.team@odata' + '.example.com.tw'), ['email']);
+  // only the two OData annotations the servers read are allowed, not any other name in that form
+  assert.deepEqual(rules('a.ts', 'ops@odata' + '.team'), ['email']);
   assert.deepEqual(rules('a.ts', 'AKIA' + 'ABCDEFGHIJKLMNOP'), ['aws-key']);
   assert.deepEqual(rules('a.ts', 'https://user:' + 'pw@h.example.local'), ['url-credentials']);
   assert.deepEqual(rules('examples/config/x.json', '"url": "https://prom.corp-internal.net"'), ['example-host']);

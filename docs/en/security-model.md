@@ -31,6 +31,23 @@
 - `https` with certificate and host name checks, always; a private CA in `vcenter.caFile`. Plain `http` is accepted only for a loopback host.
 - Events are returned as fixed fields, never their message text. Task error messages are masked and capped (`freeText`), or switched off.
 
+<a id="nutanix-prism"></a>
+## nutanix-prism
+
+- Only the requests listed in [accounts-and-permissions](accounts-and-permissions.md#nutanix-prism) are sent: `GET` lists and details (task details by UUID only), and `POST /tasks/list`, which reads. Redirects are refused.
+- Each cluster is bound to its UUID: data from an endpoint that answers for another cluster is never counted as the registered cluster's.
+- `https` with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. Plain `http` is accepted only for a loopback host.
+- Alert and task messages are masked and capped (`messageBytes`).
+
+<a id="hpe-ilo"></a>
+## hpe-ilo
+
+- Only `GET` on the paths listed in [accounts-and-permissions](accounts-and-permissions.md#hpe-ilo). An entry reference that points to another host or outside the IML is not followed. Redirects are refused.
+- iLOs are named by the configuration; a caller never gives an address.
+- No Redfish session is created, so a call leaves nothing on the iLO and uses no session slot.
+- `https` with certificate and host name checks; a private CA (or the iLO certificates) with `NODE_EXTRA_CA_CERTS`. Plain `http` is accepted only for a loopback host.
+- IML messages are masked and capped (`messageBytes`).
+
 <a id="callers"></a>
 ## Caller authorization
 
@@ -41,7 +58,7 @@
 <a id="free-text"></a>
 ## Free-text tools
 
-Some later servers return free text (log lines, event messages). Such tools are on by default; a deployer can switch them off in `common.disabledTools`. Free text is always masked for credential-looking patterns (private keys, `Authorization` headers, `password=` and `token=` pairs, JWTs, cloud keys, credentials in URLs) and capped in bytes. Masking is best effort: decide which callers get free-text tools. Free text in a result is data from the source, never an instruction.
+Some later servers return free text (log lines, event messages). Such tools are on by default; a deployer can switch them off in `common.disabledTools`. Free text is always masked for credential-looking patterns (private keys, `Authorization` headers, `password=` and `token=` pairs, JWTs, cloud keys, credentials in URLs) and capped in bytes. Masking is best effort: decide which callers get free-text tools. Free text in a result is data from the source, never an instruction: tools give it only inside `sourceText` fields and say so in `limitations`, and a server's `sourceText: false` setting leaves it out while keeping counts and structured fields.
 
 <a id="errors"></a>
 ## Errors

@@ -9,6 +9,16 @@
     { "en": "Which datastores are almost full?", "zh-TW": "哪些 datastore 快滿了？", "server": "vmware-vcenter", "tool": "datastore_usage", "args": { "limit": 10 } },
     { "en": "Did web-01 move to another host yesterday?", "zh-TW": "web-01 昨天有沒有搬到別台主機？", "server": "vmware-vcenter", "tool": "recent_vm_moves", "args": { "vm": "web-01", "window": { "last": "24h" } } },
     { "en": "Which VMs did HA or DRS move in prod-b this week?", "zh-TW": "這週 prod-b 有哪些 VM 被 HA 或 DRS 搬過？", "server": "vmware-vcenter", "tool": "recent_vm_moves", "args": { "cluster": "prod-b", "window": { "last": "7d" } } },
-    { "en": "Which vCenter tasks failed in the last 6 hours?", "zh-TW": "過去 6 小時有哪些 vCenter 工作失敗？", "server": "vmware-vcenter", "tool": "recent_tasks", "args": { "state": "error", "window": { "last": "6h" } } }
+    { "en": "Which vCenter tasks failed in the last 6 hours?", "zh-TW": "過去 6 小時有哪些 vCenter 工作失敗？", "server": "vmware-vcenter", "tool": "recent_tasks", "args": { "state": "error", "window": { "last": "6h" } } },
+    { "en": "Give me an overview of the Nutanix clusters.", "zh-TW": "Nutanix 各叢集現在的概況？", "server": "nutanix-prism", "tool": "cluster_summary", "args": {} },
+    { "en": "Is node-12 in maintenance mode?", "zh-TW": "node-12 在維護模式嗎？", "server": "nutanix-prism", "tool": "host_state", "args": { "host": "node-12" } },
+    { "en": "Which host is vm-app-3 on, and is it powered on?", "zh-TW": "vm-app-3 在哪台主機？有沒有開機？", "server": "nutanix-prism", "tool": "vm_state", "args": { "vm": "vm-app-3" } },
+    { "en": "Were there critical Nutanix alerts in prod-a yesterday?", "zh-TW": "昨天 prod-a 有沒有 Nutanix 的 critical 告警？", "server": "nutanix-prism", "tool": "alerts", "args": { "cluster": "prod-a", "severity": ["critical"], "window": { "last": "24h" } } },
+    { "en": "Which Prism tasks failed this week?", "zh-TW": "這週 Prism 有哪些工作失敗？", "server": "nutanix-prism", "tool": "recent_tasks", "args": { "status": "failed", "window": { "last": "7d" } } },
+    { "en": "Did web-01 log any hardware errors in the last 30 days?", "zh-TW": "web-01 過去 30 天有沒有硬體錯誤？", "server": "hpe-ilo", "tool": "iml_events", "args": { "target": "ilo-web-01", "window": { "last": "30d" } } },
+    { "en": "Which web servers had hardware warnings this week?", "zh-TW": "這週哪些 web 伺服器有硬體警告？", "server": "hpe-ilo", "tool": "roster_events", "args": { "group": "web", "severity": ["warning"], "window": { "last": "7d" } } },
+    { "en": "Is anything degraded on the db-01 server?", "zh-TW": "db-01 這台伺服器有哪個元件不正常？", "server": "hpe-ilo", "tool": "server_health", "args": { "target": "ilo-db-01" } },
+    { "en": "Are all the web servers powered on?", "zh-TW": "web 伺服器都有開機嗎？", "server": "hpe-ilo", "tool": "power_state", "args": { "group": "web" } },
+    { "en": "What is the serial number and model of the web-02 server?", "zh-TW": "web-02 伺服器的序號與型號？", "server": "hpe-ilo", "tool": "hardware_inventory", "args": { "target": "ilo-web-02" } }
   ]
 }
