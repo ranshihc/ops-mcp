@@ -22,3 +22,7 @@ updates:
     schedule: { interval: weekly }
     groups:
       base-images: { patterns: ['*'] }
+    # a base image stays on a released version: no alpha, beta or release candidate of the next Python minor (remove this when 3.16 is released)
+    ignore:
+      - dependency-name: python
+        versions: ['3.16.*']
