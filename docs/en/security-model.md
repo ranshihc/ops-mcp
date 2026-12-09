@@ -67,6 +67,8 @@
 - A caller limited to some hosts (`hosts` scope) may not ask by account, because that answer lists hosts.
 - HTTPS is mandatory with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. The API key or password is read from a file once and never appears in an answer, an error or the audit log (tested).
 - Only the parsed parts of a log line (the method, the account and the source address, each cut to a fixed length) are returned, never the whole line.
+- `host_events` is a free-text tool (on by default, M17): the examples carry message text copied from the source, masked for credential-looking text, cut to `messageBytes` and put in `sourceText` fields, which are data, not instructions. `events.sourceText: false` or `disabledTools` turns the text or the tool off. `vmotion_events` and `account_events` copy no message text.
+- A caller limited to some hosts must name hosts, by name, for `host_events` and is refused `vmotion_events` and `account_events`.
 
 <a id="callers"></a>
 ## Caller authorization

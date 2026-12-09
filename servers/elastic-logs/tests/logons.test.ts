@@ -13,6 +13,7 @@ import { checkPage, elasticClient } from '../src/client.ts';
 import { elasticConfigSchema, type ElasticConfig } from '../src/config.ts';
 import { parseAccount } from '../src/logons.ts';
 import { logonTools } from '../src/tools.ts';
+import { eventTools } from '../src/eventTools.ts';
 import { sshDoc, startFakeEs, winDoc, type Doc, type FakeEs } from './fake-es.ts';
 
 const TOKENS = { ops: 'test-token-ops-0123456789abcdef', winonly: 'test-token-win-0123456789abcdef', web: 'test-token-web-0123456789abcdef', nn: 'test-token-nn-0123456789abcdef', ip: 'test-token-ip-0123456789abcdef' };
@@ -796,14 +797,14 @@ test('config: indices, keep-alive, the log line pattern and the credentials are 
 test('the example configuration loads', () => {
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   const cfg = elasticConfigSchema.parse(raw);
-  assert.equal(cfg.logon.windows?.event, '4624');
-  assert.equal(cfg.logon.linux?.pitKeepAlive, '1m');
+  assert.equal(cfg.logon?.windows?.event, '4624');
+  assert.equal(cfg.logon?.linux?.pitKeepAlive, '1m');
   assert.deepEqual(cfg.domainControllers, ['dc01', 'dc02']);
 });
 
 test('the example questions fit the tool schemas and cover every tool', () => {
   const cfg = elasticConfigSchema.parse(JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8')));
-  const defs = Object.fromEntries(logonTools(cfg, {} as never).map((t) => [t.name, t]));
+  const defs = Object.fromEntries([...logonTools(cfg, {} as never), ...eventTools(cfg, {} as never)].map((t) => [t.name, t]));
   const qs = (JSON.parse(readFileSync(new URL('../../../examples/prompts/stage2.json', import.meta.url), 'utf8')).questions as Array<Record<string, unknown>>).filter((q) => q.server === 'elastic-logs');
   assert.deepEqual([...new Set(qs.map((q) => q.tool as string))].sort(), Object.keys(defs).sort());
   for (const q of qs) {

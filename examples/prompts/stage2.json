@@ -27,6 +27,9 @@
     { "en": "Who is in the helpdesk group?", "zh-TW": "helpdesk 群組有哪些人？", "server": "windows-ad", "tool": "group_members", "args": { "group": "helpdesk" } },
     { "en": "Do all the domain controllers answer, and is their clock right?", "zh-TW": "網域控制站都有回應嗎？時間對不對？", "server": "windows-ad", "tool": "domain_controllers", "args": {} },
     { "en": "Which servers did jdoe log on to yesterday?", "zh-TW": "jdoe 昨天登入了哪些伺服器？", "server": "elastic-logs", "tool": "logons_by_account", "args": { "account": "jdoe", "window": { "last": "24h" } } },
-    { "en": "Who logged on to web-01 over the last 7 days?", "zh-TW": "web-01 過去 7 天有哪些人登入？", "server": "elastic-logs", "tool": "logons_by_host", "args": { "host": "web-01", "window": { "last": "7d" } } }
+    { "en": "Who logged on to web-01 over the last 7 days?", "zh-TW": "web-01 過去 7 天有哪些人登入？", "server": "elastic-logs", "tool": "logons_by_host", "args": { "host": "web-01", "window": { "last": "7d" } } },
+    { "en": "What errors did web-01 log in the last 24 hours?", "zh-TW": "web-01 過去 24 小時記錄了哪些錯誤？", "server": "elastic-logs", "tool": "host_events", "args": { "hosts": ["web-01"], "levels": ["error"], "window": { "last": "24h" } } },
+    { "en": "Which virtual machines were moved by vMotion yesterday?", "zh-TW": "昨天有哪些虛擬機器被 vMotion 搬移？", "server": "elastic-logs", "tool": "vmotion_events", "args": { "window": { "last": "24h" } } },
+    { "en": "Why was jdoe locked out today?", "zh-TW": "jdoe 今天為什麼被鎖定？", "server": "elastic-logs", "tool": "account_events", "args": { "account": "jdoe", "window": { "last": "24h" } } }
   ]
 }

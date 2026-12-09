@@ -164,10 +164,10 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 ### Elasticsearch 帳號
 
 - 一把 API key（檔案內容是 `id:key` 的 base64 值，由 `elastic.apiKeyFile` 指定），或一個使用者（`elastic.usernameFile` 與 `elastic.passwordFile`），所屬角色**只有**設定索引上的索引權限：`read` 與 `view_index_metadata`。不給任何叢集權限，也不給 `write`、`delete`、`manage` 或 `create_index` 權限。
-- 角色內容範例（樣式請依 `logon.windows.index` 與 `logon.linux.index` 調整）：
+- 角色內容範例（把樣式改成每個設定過的索引：`logon.*.index`、`events.*.index`、`accountEvents.index`）：
 
 ```json
-{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*"], "privileges": ["read", "view_index_metadata"] } ] }
+{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*", "syslog-*", "esxi-syslog-*"], "privileges": ["read", "view_index_metadata"] } ] }
 ```
 
 - 連到叢集只需要它的 HTTPS 埠（預設 9200）。
@@ -178,5 +178,8 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 | tool | 請求 | 呼叫端範圍 |
 |---|---|---|
 | `logons_by_account`、`logons_by_host` | Windows：`POST /<index>/_search` 兩次（先對成功登入事件做彙總，再數這段時間來源裡有什麼）。Linux：`POST /<index>/_pit?keep_alive=<pitKeepAlive>`，接著用該 point in time 一頁一頁 `POST /_search`（`search_after`），最後 `DELETE /_pit`；依主機問時另外一次 `POST /<index>/_search` 計數 | `logsources`（`windows`、`linux`）與 `hosts`（主機名稱樣式；`logons_by_account` 需要 `*`） |
+| `host_events` | `POST /<index>/_search`：每個來源一次彙總，算所問主機的錯誤與警告（依等級、主機、群組的次數，與最新範例），視需要再加上哪些主機送出過紀錄的計數，以及索引最舊的一筆紀錄（`size` 1） | `logsources`（`windows`、`linux`、`esxi`）與 `hosts`（只限某些主機的呼叫端必須指名主機，且用名稱） |
+| `vmotion_events` | `POST /<index>/_search`：時間範圍內的搬移紀錄行（最多 `vmotion.maxLines` 行，由舊到新），以及索引最舊的一筆紀錄 | `logsources`（`esxi`）；`hosts` 必須是 `*` |
+| `account_events` | `POST /<index>/_search`：對這個帳號的 Security 事件做一次彙總（每種事件的次數、範例、原因與來源），以及哪些主機送出過 Security 紀錄的計數 | `logsources`（`windows`）；`hosts` 必須是 `*` |
 
 search 是讀取。point in time 是這些請求在叢集上建立的唯一狀態：頁與頁之間最多保留 `pitKeepAlive`，呼叫結束時關閉，沒關成也會自己到期。不給也不需要：任何叢集權限，以及任何會寫入、刪除或管理索引的權限。

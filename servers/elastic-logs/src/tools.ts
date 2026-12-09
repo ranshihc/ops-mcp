@@ -33,7 +33,9 @@ const windowInput = z.object({
 }).strict();
 
 export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
-  const configured: SourceName[] = [...(cfg.logon.windows ? ['windows' as const] : []), ...(cfg.logon.linux ? ['linux' as const] : [])];
+  const lc = cfg.logon;
+  if (lc === undefined) return [];
+  const configured: SourceName[] = [...(lc.windows ? ['windows' as const] : []), ...(lc.linux ? ['linux' as const] : [])];
   const init = (ctx: ToolContext) => ({ requestId: ctx.requestId, system: SYSTEM, api: API });
   const sourceArg = z.enum(['both', ...configured] as [string, ...string[]]).optional()
     .describe(`which log source: ${configured.join(', ')}, or both (default)`);
@@ -43,7 +45,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
   const lateDeadline = (ctx: ToolContext): Deadline => ({ signal: ctx.signal, remainingMs: () => ctx.remainingMs() - 300 });
 
   async function windowsPart(ask: LogonAsk, ctx: ToolContext): Promise<SourcePart> {
-    const w = cfg.logon.windows as NonNullable<ElasticConfig['logon']['windows']>;
+    const w = lc?.windows as NonNullable<NonNullable<ElasticConfig['logon']>['windows']>;
     try {
       const main = await client.search(w.index, winMainBody(w, ask), lateDeadline(ctx));
       if (!main.ok) return assembleWindows(w, ask, main, null, cfg.domainControllers, cfg.listShown);
@@ -59,7 +61,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
   }
 
   async function linuxPart(ask: LogonAsk, ctx: ToolContext): Promise<SourcePart> {
-    const l = cfg.logon.linux as NonNullable<ElasticConfig['logon']['linux']>;
+    const l = lc?.linux as NonNullable<NonNullable<ElasticConfig['logon']>['linux']>;
     const d = readDeadline(ctx);
     const read: LinuxRead = { pit: false, closed: null, reads: [], stopped: false, stalled: false, firstError: null, observe: null };
     let pit: string | null = null;

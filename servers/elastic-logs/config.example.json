@@ -48,6 +48,30 @@
       "pitKeepAlive": "1m"
     }
   },
+  "events": {
+    "windows": { "index": "winlogbeat-*", "channels": ["System", "Application"], "levels": { "error": ["critical", "error"], "warning": ["warning"] } },
+    "linux": { "index": "syslog-*", "rules": { "error": ["error", "fail", "failed", "critical", "panic", "fatal"], "warning": ["warn", "warning"] } },
+    "esxi": {
+      "index": "esxi-syslog-*",
+      "levelField": "log.syslog.severity.code",
+      "subField": "esxi.sub",
+      "levels": { "error": ["0", "1", "2", "3"], "warning": ["4"] },
+      "routine": [{ "process": "cron" }],
+      "vmotion": { "subPrefixes": ["Vmotion"], "subTerms": ["VMotionUtil"], "maxLines": 2000 }
+    },
+    "detailShown": 10,
+    "messageBytes": 400,
+    "hostTerms": 1000,
+    "groupTerms": 10,
+    "earliestCheckDays": 20,
+    "searchTimeoutMs": 8000,
+    "sourceText": true
+  },
+  "accountEvents": {
+    "index": "winlogbeat-*",
+    "channel": "Security",
+    "events": { "lockout": "4740", "failed_logon": "4625", "password_change": "4723", "password_reset": "4724", "disabled": "4725", "enabled": "4722" }
+  },
   "domainControllers": ["dc01", "dc02"],
   "maxWindowDays": 31,
   "listShown": 50,

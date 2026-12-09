@@ -164,10 +164,10 @@ Not given and never needed: any group membership, any write, reset or unlock rig
 ### Elasticsearch account
 
 - An API key (the file holds the base64 value of `id:key`, named by `elastic.apiKeyFile`) or a user (`elastic.usernameFile` and `elastic.passwordFile`) with a role that has **only** index privileges on the configured indices: `read` and `view_index_metadata`. No cluster privilege, and no `write`, `delete`, `manage` or `create_index` privilege.
-- Example role body (adjust the patterns to `logon.windows.index` and `logon.linux.index`):
+- Example role body (adjust the patterns to every configured index: `logon.*.index`, `events.*.index`, `accountEvents.index`):
 
 ```json
-{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*"], "privileges": ["read", "view_index_metadata"] } ] }
+{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*", "syslog-*", "esxi-syslog-*"], "privileges": ["read", "view_index_metadata"] } ] }
 ```
 
 - Reaching the cluster needs only its HTTPS port (by default 9200).
@@ -178,5 +178,8 @@ Not given and never needed: any group membership, any write, reset or unlock rig
 | tool | requests | caller scope |
 |---|---|---|
 | `logons_by_account`, `logons_by_host` | Windows: `POST /<index>/_search` twice (an aggregation over the successful-logon event, then a count of what the source holds in the window). Linux: `POST /<index>/_pit?keep_alive=<pitKeepAlive>`, then `POST /_search` with that point in time page after page (`search_after`), then `DELETE /_pit`; by host also one `POST /<index>/_search` count | `logsources` (`windows`, `linux`) and `hosts` (host name patterns; `logons_by_account` needs `*`) |
+| `host_events` | `POST /<index>/_search`: one aggregation per source over the errors and warnings of the asked hosts (counts by level, host and group, the newest examples), and, as needed, a count of the hosts that sent any record and the oldest record of the index (`size` 1) | `logsources` (`windows`, `linux`, `esxi`) and `hosts` (a caller limited to some hosts must name them, by name) |
+| `vmotion_events` | `POST /<index>/_search`: the migration lines of the window (at most `vmotion.maxLines`, oldest first) and the oldest record of the index | `logsources` (`esxi`); `hosts` must be `*` |
+| `account_events` | `POST /<index>/_search`: one aggregation over the Security events of the account (a count, examples, reasons and origins per kind) and a count of the hosts that sent any Security record | `logsources` (`windows`); `hosts` must be `*` |
 
 Search is a read. A point in time is the only state these requests create on the cluster: it is kept at most `pitKeepAlive` between pages, closed when the call ends and expires by itself otherwise. Not given and never needed: any cluster privilege and any privilege that writes, deletes or manages an index.

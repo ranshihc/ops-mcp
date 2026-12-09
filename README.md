@@ -17,9 +17,9 @@ Work in progress. Available so far: the shared libraries (TypeScript and Python)
 | `nutanix-prism` | Nutanix Prism Element (v2 REST API) | `cluster_summary`, `host_state`, `vm_state`, `alerts`, `recent_tasks` |
 | `hpe-ilo` | HPE iLO (Redfish) | `iml_events`, `roster_events`, `server_health`, `power_state`, `hardware_inventory` |
 | `windows-ad` | Active Directory (LDAP over TLS) | `account_status`, `account_search`, `group_members`, `domain_controllers` |
-| `elastic-logs` | Elasticsearch (Windows logon events, Linux sshd lines) | `logons_by_account`, `logons_by_host` |
+| `elastic-logs` | Elasticsearch (Windows logon, Security, System and Application events; Linux system logs and sshd lines; ESXi syslog) | `logons_by_account`, `logons_by_host`, `host_events`, `vmotion_events`, `account_events` |
 
-Planned: more `elastic-logs` tools (events of a host, vMotion events, account events), `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
+Planned: `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
 
 <a id="how-it-works"></a>
 ## How it works
