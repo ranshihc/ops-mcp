@@ -65,6 +65,11 @@ vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's e
 
 `servers/windows-ad/tests/fake-ldap.ts` is a small LDAP server (LDAPS or StartTLS, simple bind, the usual search filters) over synthetic domains, accounts and groups. Its certificate is made fresh for each run, so no key or certificate is stored in the repository. It reads requests with its own BER reader, not with the client library, so the tests see what the client really put on the wire, and it records every operation: the tests check that only bind, search, unbind (and StartTLS before the bind) arrive, that every search has a size limit and a fixed attribute list, that filters are the fixed templates with the caller's text in one literal position (including hostile input), and that no credentials are sent over a connection whose certificate is not trusted. Among the cases: controllers that disagree on a lock, a controller that is down (a lower-bound "not found"), a rejected bind (no retry on another controller, a cooldown), a scope that limits the search base, nested groups, a missing computed attribute (`unknown`, not "not locked"), a slow or dropped connection.
 
+<a id="fake-es"></a>
+## Fake Elasticsearch
+
+`servers/elastic-logs/tests/fake-es.ts` is a small Elasticsearch over synthetic Windows logon events and sshd lines. It evaluates the query and aggregation shapes the program sends (it is not a general search), sorts and pages with `search_after`, and keeps point-in-time snapshots, so a test sees what the program really selects and reads: a record that arrives between two pages is not counted, a point in time that changes its id is followed, and every point in time that was opened is closed. It records every request: the tests check that only search and the opening and closing of a point in time are sent, in fixed shapes and without a script. It can time out, fail shards, give a lower-bound total, refuse a point in time, fail a page or answer with an error status.
+
 <a id="data"></a>
 ## Test data
 

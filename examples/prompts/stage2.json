@@ -25,6 +25,8 @@
     { "en": "Is jdoe's account locked or disabled?", "zh-TW": "jdoe 的帳號有沒有被鎖定或停用？", "server": "windows-ad", "tool": "account_status", "args": { "account": "jdoe" } },
     { "en": "Find the account of someone named Chen.", "zh-TW": "幫我找姓 Chen 的帳號。", "server": "windows-ad", "tool": "account_search", "args": { "query": "chen" } },
     { "en": "Who is in the helpdesk group?", "zh-TW": "helpdesk 群組有哪些人？", "server": "windows-ad", "tool": "group_members", "args": { "group": "helpdesk" } },
-    { "en": "Do all the domain controllers answer, and is their clock right?", "zh-TW": "網域控制站都有回應嗎？時間對不對？", "server": "windows-ad", "tool": "domain_controllers", "args": {} }
+    { "en": "Do all the domain controllers answer, and is their clock right?", "zh-TW": "網域控制站都有回應嗎？時間對不對？", "server": "windows-ad", "tool": "domain_controllers", "args": {} },
+    { "en": "Which servers did jdoe log on to yesterday?", "zh-TW": "jdoe 昨天登入了哪些伺服器？", "server": "elastic-logs", "tool": "logons_by_account", "args": { "account": "jdoe", "window": { "last": "24h" } } },
+    { "en": "Who logged on to web-01 over the last 7 days?", "zh-TW": "web-01 過去 7 天有哪些人登入？", "server": "elastic-logs", "tool": "logons_by_host", "args": { "host": "web-01", "window": { "last": "7d" } } }
   ]
 }

@@ -65,6 +65,11 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 
 `servers/windows-ad/tests/fake-ldap.ts` 是一個小型 LDAP server（LDAPS 或 StartTLS、簡單 bind、常見的 search filter），資料是合成的網域、帳號與群組。它的憑證每次執行時現做，所以 repo 裡不放任何金鑰或憑證。它用自己的 BER 讀取器（不是 client 程式庫）讀請求，所以測試看到的是 client 真正送到線上的東西，並記錄每個操作：測試檢查到達的只有 bind、search、unbind（與 bind 前的 StartTLS）、每個 search 都有筆數上限與固定屬性清單、filter 是固定模板且呼叫端的文字只在一個字面位置（包括惡意輸入），以及憑證不被信任的連線上不會送出任何帳密。案例包括：控制站對鎖定看法不同、控制站失聯（下限的「找不到」）、bind 被拒絕（不在別台控制站重試、冷卻）、範圍限制 search base、巢狀群組、缺少計算屬性（`unknown`，不是「沒被鎖」）、連線很慢或被切斷。
 
+<a id="fake-es"></a>
+## 假 Elasticsearch
+
+`servers/elastic-logs/tests/fake-es.ts` 是一個小型 Elasticsearch，資料是合成的 Windows 登入事件與 sshd 紀錄。它只計算程式會送出的查詢與彙總形式（不是通用的搜尋），用 `search_after` 排序與分頁，並保存 point in time 的快照，所以測試看到的是程式真正選取與讀到的東西：兩頁之間才出現的紀錄不會被計入、point in time 的 id 改變時會跟著用新的、每個開過的 point in time 都會被關閉。它記錄每個請求：測試檢查送出的只有 search 與 point in time 的開啟、關閉，形式固定、沒有 script。它可以逾時、讓 shard 失敗、給下界的總數、拒絕 point in time、讓某一頁失敗或回傳錯誤狀態。
+
 <a id="data"></a>
 ## 測試資料
 

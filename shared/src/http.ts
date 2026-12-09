@@ -28,7 +28,8 @@ export function basicAuthHeader(usernameFile: string, passwordFile: string, what
 }
 
 export interface JsonRequest {
-  method: 'GET' | 'POST';
+  /** DELETE is only for closing a server-side read view that this client opened itself (an Elasticsearch point in time) */
+  method: 'GET' | 'POST' | 'DELETE';
   url: string;
   body?: unknown;
   headers?: Record<string, string>;
