@@ -378,11 +378,16 @@ def event_row(e: Any) -> dict[str, Any]:
     """One event as fixed fields: names and ids only, no message text."""
     def name(attr: str) -> str | None:
         return _s(getattr(getattr(e, attr, None), 'name', None))
+
+    def host_id(attr: str) -> str | None:
+        # the reference of a HostEventArgument: decisive where it is given, as a name can later belong to another host
+        return _moid(getattr(getattr(e, attr, None), 'host', None))
     vm = getattr(e, 'vm', None)
     row: dict[str, Any] = {
         'type': event_type(e), 'time': iso(getattr(e, 'createdTime', None)), 'key': _i(getattr(e, 'key', None)),
         'chainId': _i(getattr(e, 'chainId', None)), 'vmId': _moid(getattr(vm, 'vm', None)), 'vmName': _s(getattr(vm, 'name', None)),
-        'host': name('host'), 'sourceHost': name('sourceHost'), 'cluster': name('computeResource'),
+        'host': name('host'), 'hostId': host_id('host'), 'sourceHost': name('sourceHost'), 'sourceHostId': host_id('sourceHost'),
+        'cluster': name('computeResource'),
         'sourceCluster': name('sourceComputeResource'), 'datacenter': name('datacenter'), 'user': _s(getattr(e, 'userName', None)),
     }
     if row['type'] == 'VmRenamedEvent':

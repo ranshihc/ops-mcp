@@ -75,6 +75,7 @@ Every call uses one session (`RetrieveServiceContent`, `Login`; `Logout` after `
 | `vm_state` | inventory pass | clusters, hosts, VMs | the cluster of the VM's host |
 | `vm_location` | inventory pass | clusters, hosts, VMs, datastores | the cluster of the VM's host; only datastores mounted on a host of the caller's clusters are named |
 | `host_state` | inventory pass | clusters, hosts, VMs | the cluster of the host |
+| `host_vms` | inventory pass | clusters, hosts, VMs | the cluster of the host |
 | `cluster_summary` | inventory pass | clusters, hosts, VMs | the cluster |
 | `datastore_usage` | inventory pass | clusters, hosts, datastores | the clusters of the hosts that mount the datastore |
 | `recent_vm_moves` | inventory pass; `CreateCollectorForEvents`, `RewindCollector`, `ReadNextEvents`, `DestroyCollector` | clusters, hosts (and VMs when `vm` is given); events of the move types | the cluster in the event, or the cluster the VM left |

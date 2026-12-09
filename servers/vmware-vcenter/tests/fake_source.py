@@ -62,7 +62,7 @@ DATASTORES = [
 
 
 def ev(t: str, typ: str, vm: str, vm_id: str | None, host: str | None, cluster: str | None, key: int, **kw: Any) -> dict[str, Any]:
-    e = {'type': typ, 'time': t, 'key': key, 'chainId': key, 'vmId': vm_id, 'vmName': vm, 'host': host, 'sourceHost': None,
+    e = {'type': typ, 'time': t, 'key': key, 'chainId': key, 'vmId': vm_id, 'vmName': vm, 'host': host, 'hostId': None, 'sourceHost': None, 'sourceHostId': None,
          'cluster': cluster, 'sourceCluster': None, 'datacenter': 'dc-1', 'user': 'EXAMPLE\\operator'}
     e.update(kw)
     return e
