@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "ldapts": "9.3.6",
     "pg": "8.23.1",
     "zod": "4.6.7"
   },

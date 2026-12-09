@@ -7,7 +7,7 @@ Read-only [MCP](https://modelcontextprotocol.io) servers for infrastructure oper
 <a id="status"></a>
 ## Status
 
-Work in progress. Available so far: the shared libraries (TypeScript and Python) and five servers:
+Work in progress. Available so far: the shared libraries (TypeScript and Python) and six servers:
 
 | server | source | tools |
 |---|---|---|
@@ -16,8 +16,9 @@ Work in progress. Available so far: the shared libraries (TypeScript and Python)
 | `vmware-vcenter` | VMware vCenter (vSphere API) | `resolve_vm`, `vm_state`, `vm_location`, `host_state`, `host_vms`, `cluster_summary`, `datastore_usage`, `recent_vm_moves`, `recent_tasks` |
 | `nutanix-prism` | Nutanix Prism Element (v2 REST API) | `cluster_summary`, `host_state`, `vm_state`, `alerts`, `recent_tasks` |
 | `hpe-ilo` | HPE iLO (Redfish) | `iml_events`, `roster_events`, `server_health`, `power_state`, `hardware_inventory` |
+| `windows-ad` | Active Directory (LDAP over TLS) | `account_status`, `account_search`, `group_members`, `domain_controllers` |
 
-Planned: `windows-ad`, `elastic-logs`, `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
+Planned: `elastic-logs`, `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
 
 <a id="how-it-works"></a>
 ## How it works

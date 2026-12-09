@@ -60,6 +60,11 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 
 `servers/nutanix-prism/tests/fake-prism.ts` 用合成的叢集，像 Prism Element v2 一樣分頁回傳主機、VM、告警與工作（包括告警範圍把結尾算在內）。`servers/hpe-ilo/tests/fake-ilo.ts` 用 iLO 的三種形式（展開的 `Members`、`Items`、只有參照）提供 IML，另外提供系統與機箱。兩者都記錄每個請求，所以測試會檢查到達來源的只有文件列出路徑上的讀取請求；兩者都能讓某一頁失敗、回錯誤、重導向或不回應。案例包括：叢集 UUID 不符、其他叢集的列（Prism Element 與 Prism Central 分開）；iLO 的分頁中斷、無效時間（`0000-…`、2005 年以前、2 月 30 日）、部分 iLO 失敗、每次呼叫的台數上限與期限。
 
+<a id="fake-ldap"></a>
+## 假目錄
+
+`servers/windows-ad/tests/fake-ldap.ts` 是一個小型 LDAP server（LDAPS 或 StartTLS、簡單 bind、常見的 search filter），資料是合成的網域、帳號與群組。它的憑證每次執行時現做，所以 repo 裡不放任何金鑰或憑證。它用自己的 BER 讀取器（不是 client 程式庫）讀請求，所以測試看到的是 client 真正送到線上的東西，並記錄每個操作：測試檢查到達的只有 bind、search、unbind（與 bind 前的 StartTLS）、每個 search 都有筆數上限與固定屬性清單、filter 是固定模板且呼叫端的文字只在一個字面位置（包括惡意輸入），以及憑證不被信任的連線上不會送出任何帳密。案例包括：控制站對鎖定看法不同、控制站失聯（下限的「找不到」）、bind 被拒絕（不在別台控制站重試、冷卻）、範圍限制 search base、巢狀群組、缺少計算屬性（`unknown`，不是「沒被鎖」）、連線很慢或被切斷。
+
 <a id="data"></a>
 ## 測試資料
 

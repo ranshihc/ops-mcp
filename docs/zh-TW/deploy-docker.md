@@ -102,6 +102,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
   iLO 出廠常是自簽憑證。請換成你們 CA 簽發的憑證，或把每台 iLO 的憑證放進 PEM 檔；server 從不關閉憑證檢查。
 
+- `windows-ad` 也用同樣的方式啟動，另外掛 bind 名稱與密碼檔（`/run/secrets/ops-mcp-ad-bind-name` 與 `/run/secrets/ops-mcp-ad-bind-password`，和它的 `config.example.json` 一致）。它只用 TLS 連控制站：LDAPS（636 埠），或把 `ldap.security` 設成 `starttls` 後在 389 埠先 StartTLS。控制站憑證必須含 URL 裡用的主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。目錄上修好 bind 帳號密碼後請重啟容器：帳密檔在啟動時讀取，而 bind 被拒絕時所有控制站會暫停 `ldap.bindFailureCooldownSec`。
+
 <a id="same-host-http"></a>
 ## 同一台主機上以 http 連 Prometheus
 

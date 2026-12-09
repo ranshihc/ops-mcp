@@ -1,0 +1,41 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "ous": ["*"] } },
+      { "name": "helpdesk", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["account_status", "account_search"], "scopes": { "ous": ["staff"] } }
+    ]
+  },
+  "ldap": {
+    "usernameFile": "/run/secrets/ops-mcp-ad-bind-name",
+    "passwordFile": "/run/secrets/ops-mcp-ad-bind-password",
+    "security": "ldaps",
+    "connectTimeoutMs": 5000,
+    "requestTimeoutMs": 15000,
+    "bindFailureCooldownSec": 600,
+    "concurrency": 4
+  },
+  "domains": {
+    "corp": {
+      "description": "example domain",
+      "baseDn": "DC=corp,DC=example,DC=local",
+      "controllers": {
+        "dc01": { "url": "ldaps://dc01.corp.example.local" },
+        "dc02": { "url": "ldaps://dc02.corp.example.local" }
+      }
+    }
+  },
+  "ous": {
+    "staff": { "domain": "corp", "dn": "OU=Staff,DC=corp,DC=example,DC=local" },
+    "service-accounts": { "domain": "corp", "dn": "OU=Service Accounts,DC=corp,DC=example,DC=local" }
+  },
+  "maxRows": 100,
+  "sourceText": true,
+  "messageBytes": 200,
+  "toolTimeoutMs": 30000
+}
