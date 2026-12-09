@@ -129,3 +129,30 @@ Every request is a `GET` with HTTP Basic credentials; no Redfish session is crea
 | `iml_events`, `roster_events` | `GET /redfish/v1/Systems/1/LogServices/IML/Entries/` (with `$expand`, `$top`, `$skip`, or the iLO's own next-page link to the same collection), and each entry of that log when the iLO gives references only | the iLO name |
 | `server_health`, `power_state` | `GET /redfish/v1/Systems/1` | the iLO name |
 | `hardware_inventory` | `GET /redfish/v1/Systems/1`, `GET /redfish/v1/Chassis/1` | the iLO name |
+
+<a id="windows-ad"></a>
+## windows-ad
+
+<a id="windows-ad-account"></a>
+### Directory account
+
+- A domain user (for example a service account in its own OU) with **no group membership and no delegated right**. The default right of authenticated users to read user and group objects is enough.
+- Expected to be readable by that default right (to be confirmed against the real directory at acceptance; a tool reports `unknown` for a value the directory did not return): `sAMAccountName`, `userPrincipalName`, `displayName`, `userAccountControl`, `msDS-User-Account-Control-Computed`, `msDS-UserPasswordExpiryTimeComputed`, `lockoutTime`, `badPwdCount`, `badPasswordTime`, `lastLogon`, `lastLogonTimestamp`, `pwdLastSet`, `accountExpires`, `whenCreated`, `whenChanged`, `member`, `memberOf`, and on the controllers `dnsHostName`, `dsServiceName`, `currentTime`, `isSynchronized`, `domainControllerFunctionality`, and `fSMORoleOwner` of the domain object.
+- Do not give Domain Admins, Account Operators or any other group, any write or reset right, or the right to read confidential attributes. Password hashes are not readable and are never requested.
+- Put the bind name (a DN or a user principal name) and the password each in its own file, named by `ldap.usernameFile` and `ldap.passwordFile`. The same account is used for every controller. Reaching the controllers needs only the LDAPS port (636) or, with StartTLS, the LDAP port (389).
+
+<a id="windows-ad-tools"></a>
+### Per tool
+
+Every call binds with the read-only account, runs the searches below and unbinds. Nothing else is sent. Every search has a size limit and a fixed attribute list.
+
+| tool | operations | caller scope (`ous`) |
+|---|---|---|
+| `account_status` | on every configured controller of the domain: bind, one subtree search per permitted base with `(&(objectCategory=person)(objectClass=user)(sAMAccountName=<value>))` or `(userPrincipalName=<value>)`, at most 3 entries | the search base is each permitted OU (the domain base for `*`) |
+| `account_search` | on the first controller that answers: bind, one subtree search per permitted base with `(&(objectCategory=person)(objectClass=user)(\|(sAMAccountName=<value>*)(userPrincipalName=<value>*)(displayName=<value>*)(cn=<value>*)))`, at most `maxRows` + 1 entries | as above |
+| `group_members` | on the first controller that answers: bind; per permitted base a subtree search for the group `(&(objectCategory=group)(\|(sAMAccountName=<value>)(cn=<value>)))`, then `(&(objectCategory=person)(objectClass=user)(memberOf=<group DN>))` (at most `maxRows` + 1) and `(&(objectCategory=group)(memberOf=<group DN>))` (at most 50) | as above; the group and its members must be inside the caller's OUs |
+| `domain_controllers` | on every configured controller: bind, a base search of the root entry (`dnsHostName`, `dsServiceName`, `currentTime`, `isSynchronized`, `domainControllerFunctionality`) and a base search of the domain object (`fSMORoleOwner`) | none (the tool permission only) |
+
+Every value in `<value>` is a caller's text after checks and RFC 4515 escaping; a caller never gives a filter. The bind account is rejected by the directory when its password is wrong: the server then stops binding for `ldap.bindFailureCooldownSec` so that the account is not locked.
+
+Not given and never needed: any group membership, any write, reset or unlock right, and any request other than bind, search and unbind (and StartTLS before the bind).

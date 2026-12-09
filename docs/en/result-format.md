@@ -70,9 +70,9 @@ The same list, machine-readable: `schema/reason-codes.json`. Page cursors are de
 
 | status | codes |
 |---|---|
-| `invalid_param` | `invalid_type`, `invalid_text`, `invalid_name`, `invalid_enum`, `out_of_range`, `invalid_window`, `window_too_long`, `window_too_short`, `invalid_filter`, `too_many_filters`, `unknown_field`, `unknown_view`, `unknown_relation`, `invalid_target`, `invalid_threshold`, `layer_required`, `cursor_invalid`, `cursor_expired`, `cursor_mismatch` |
+| `invalid_param` | `invalid_type`, `invalid_text`, `invalid_name`, `invalid_enum`, `out_of_range`, `invalid_window`, `window_too_long`, `window_too_short`, `invalid_filter`, `too_many_filters`, `unknown_field`, `unknown_view`, `unknown_relation`, `invalid_target`, `invalid_threshold`, `layer_required`, `domain_required`, `cursor_invalid`, `cursor_expired`, `cursor_mismatch` |
 | `denied` | `tool_not_granted`, `scope_not_granted` |
 | `unsupported` | `no_matching_fields`, `metric_not_in_layer` |
-| `not_found` | `not_in_inventory`, `not_in_history`, `no_relation`, `unknown_target`, `no_data` |
-| `ambiguous` | `multiple_assets`, `multiple_targets`, `matched_outside_window` |
-| `failed` | `source_unreachable`, `source_permission_denied`, `source_schema_mismatch`, `source_shape`, `source_error`, `source_response_too_large`, `row_too_large`, `write_refused`, `source_identity`, `source_redirect`, `target_busy`, `timeout`, `internal_error` |
+| `not_found` | `not_in_inventory`, `not_in_history`, `no_relation`, `unknown_target`, `no_data`, `account_not_found`, `group_not_found` |
+| `ambiguous` | `multiple_assets`, `multiple_targets`, `matched_outside_window`, `multiple_accounts`, `multiple_groups` |
+| `failed` | `source_unreachable`, `source_permission_denied`, `source_schema_mismatch`, `source_shape`, `source_error`, `source_response_too_large`, `row_too_large`, `write_refused`, `source_identity`, `source_redirect`, `source_auth_rejected`, `source_auth_paused`, `source_tls_failed`, `source_all_failed`, `target_busy`, `timeout`, `internal_error` |

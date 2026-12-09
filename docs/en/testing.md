@@ -60,6 +60,11 @@ vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's e
 
 `servers/nutanix-prism/tests/fake-prism.ts` pages hosts, VMs, alerts and tasks like Prism Element v2 (including the inclusive end of its alert range) over synthetic clusters. `servers/hpe-ilo/tests/fake-ilo.ts` serves the IML in the three shapes iLOs use (expanded `Members`, `Items`, bare references), a system and a chassis. Both record every request, so the tests check that only read requests on the documented paths reach the source; both can fail a page, answer with an error, redirect or hang. Among the cases: a wrong cluster UUID and rows of another cluster (Prism Element and Prism Central kept apart); for the iLO, paging interrupted, invalid times (`0000-…`, years before 2005, February 30), some iLOs failing, the per-call limit and the deadline.
 
+<a id="fake-ldap"></a>
+## Fake directory
+
+`servers/windows-ad/tests/fake-ldap.ts` is a small LDAP server (LDAPS or StartTLS, simple bind, the usual search filters) over synthetic domains, accounts and groups. Its certificate is made fresh for each run, so no key or certificate is stored in the repository. It reads requests with its own BER reader, not with the client library, so the tests see what the client really put on the wire, and it records every operation: the tests check that only bind, search, unbind (and StartTLS before the bind) arrive, that every search has a size limit and a fixed attribute list, that filters are the fixed templates with the caller's text in one literal position (including hostile input), and that no credentials are sent over a connection whose certificate is not trusted. Among the cases: controllers that disagree on a lock, a controller that is down (a lower-bound "not found"), a rejected bind (no retry on another controller, a cooldown), a scope that limits the search base, nested groups, a missing computed attribute (`unknown`, not "not locked"), a slow or dropped connection.
+
 <a id="data"></a>
 ## Test data
 

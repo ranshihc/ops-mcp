@@ -129,3 +129,30 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 | `iml_events`、`roster_events` | `GET /redfish/v1/Systems/1/LogServices/IML/Entries/`（帶 `$expand`、`$top`、`$skip`，或 iLO 自己指向同一集合的下一頁連結），以及 iLO 只給參照時，該日誌的每一筆項目 | iLO 名稱 |
 | `server_health`、`power_state` | `GET /redfish/v1/Systems/1` | iLO 名稱 |
 | `hardware_inventory` | `GET /redfish/v1/Systems/1`、`GET /redfish/v1/Chassis/1` | iLO 名稱 |
+
+<a id="windows-ad"></a>
+## windows-ad
+
+<a id="windows-ad-account"></a>
+### 目錄帳號
+
+- 一個網域使用者（例如放在自己 OU 裡的服務帳號），**不屬於任何群組、也沒有任何委派權限**。已驗證使用者預設可讀取使用者與群組物件的權利就足夠。
+- 預期這個預設權利就能讀到以下屬性（要在實際目錄驗收時確認；目錄沒有回傳的值，tool 會回報 `unknown`）：`sAMAccountName`、`userPrincipalName`、`displayName`、`userAccountControl`、`msDS-User-Account-Control-Computed`、`msDS-UserPasswordExpiryTimeComputed`、`lockoutTime`、`badPwdCount`、`badPasswordTime`、`lastLogon`、`lastLogonTimestamp`、`pwdLastSet`、`accountExpires`、`whenCreated`、`whenChanged`、`member`、`memberOf`，以及控制站的 `dnsHostName`、`dsServiceName`、`currentTime`、`isSynchronized`、`domainControllerFunctionality` 與網域物件的 `fSMORoleOwner`。
+- 不要給 Domain Admins、Account Operators 或任何其他群組、任何寫入或重設權利，也不要給讀取機密屬性的權利。密碼雜湊讀不到，也從不要求。
+- bind 名稱（DN 或使用者主體名稱）與密碼各放一個檔案，由 `ldap.usernameFile` 與 `ldap.passwordFile` 指定。所有控制站用同一個帳號。連到控制站只需要 LDAPS 埠（636），使用 StartTLS 時則是 LDAP 埠（389）。
+
+<a id="windows-ad-tools"></a>
+### 逐 tool
+
+每次呼叫都用唯讀帳號 bind、執行下列 search 後 unbind，不會再送別的東西。每個 search 都有筆數上限與固定的屬性清單。
+
+| tool | 操作 | 呼叫端範圍（`ous`） |
+|---|---|---|
+| `account_status` | 對網域每一台設定的控制站：bind，對每個允許的 base 做一次子樹 search，filter 為 `(&(objectCategory=person)(objectClass=user)(sAMAccountName=<value>))` 或 `(userPrincipalName=<value>)`，最多 3 筆 | search base 是每個允許的 OU（`*` 時是網域 base） |
+| `account_search` | 對第一台有回應的控制站：bind，對每個允許的 base 做一次子樹 search，filter 為 `(&(objectCategory=person)(objectClass=user)(\|(sAMAccountName=<value>*)(userPrincipalName=<value>*)(displayName=<value>*)(cn=<value>*)))`，最多 `maxRows` + 1 筆 | 同上 |
+| `group_members` | 對第一台有回應的控制站：bind；對每個允許的 base 先搜尋群組 `(&(objectCategory=group)(\|(sAMAccountName=<value>)(cn=<value>)))`，再搜尋 `(&(objectCategory=person)(objectClass=user)(memberOf=<group DN>))`（最多 `maxRows` + 1 筆）與 `(&(objectCategory=group)(memberOf=<group DN>))`（最多 50 筆） | 同上；群組與成員都必須在呼叫端的 OU 之內 |
+| `domain_controllers` | 對每台設定的控制站：bind、對根項目做 base search（`dnsHostName`、`dsServiceName`、`currentTime`、`isSynchronized`、`domainControllerFunctionality`），再對網域物件做 base search（`fSMORoleOwner`） | 無（只看 tool 權限） |
+
+`<value>` 都是呼叫端文字經檢查與 RFC 4515 跳脫後的結果；呼叫端從不給 filter。唯讀帳號密碼錯誤時目錄會拒絕 bind：這時 server 在 `ldap.bindFailureCooldownSec` 內停止 bind，避免帳號被鎖定。
+
+不給也不需要：任何群組成員資格、任何寫入、重設或解鎖權利，以及 bind、search、unbind（與 bind 前的 StartTLS）以外的任何請求。

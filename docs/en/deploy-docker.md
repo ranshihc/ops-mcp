@@ -102,6 +102,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
   iLOs often come with self-signed certificates. Replace them with certificates from your CA, or put each iLO's certificate in the PEM file; the server never turns certificate checks off.
 
+- `windows-ad` is started the same way, with the bind name and password files (`/run/secrets/ops-mcp-ad-bind-name` and `/run/secrets/ops-mcp-ad-bind-password`, as in its `config.example.json`). It reaches the controllers only over TLS: LDAPS (port 636), or StartTLS on port 389 with `ldap.security` set to `starttls`. The controller certificates must carry the host names used in the URLs; a private CA is given with `NODE_EXTRA_CA_CERTS`. After the bind account's password is fixed on the directory, restart the container: the credential files are read at start, and a rejected bind pauses all controllers for `ldap.bindFailureCooldownSec`.
+
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host
 

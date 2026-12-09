@@ -7,7 +7,7 @@
 <a id="status"></a>
 ## 目前狀態
 
-開發中。目前已有共用程式庫（TypeScript 與 Python）與五個 server：
+開發中。目前已有共用程式庫（TypeScript 與 Python）與六個 server：
 
 | server | 來源 | tool |
 |---|---|---|
@@ -16,8 +16,9 @@
 | `vmware-vcenter` | VMware vCenter（vSphere API） | `resolve_vm`、`vm_state`、`vm_location`、`host_state`、`host_vms`、`cluster_summary`、`datastore_usage`、`recent_vm_moves`、`recent_tasks` |
 | `nutanix-prism` | Nutanix Prism Element（v2 REST API） | `cluster_summary`、`host_state`、`vm_state`、`alerts`、`recent_tasks` |
 | `hpe-ilo` | HPE iLO（Redfish） | `iml_events`、`roster_events`、`server_health`、`power_state`、`hardware_inventory` |
+| `windows-ad` | Active Directory（LDAP over TLS） | `account_status`、`account_search`、`group_members`、`domain_controllers` |
 
-規劃中：`windows-ad`、`elastic-logs`、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
+規劃中：`elastic-logs`、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
 
 <a id="how-it-works"></a>
 ## 運作方式

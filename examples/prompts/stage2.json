@@ -21,6 +21,10 @@
     { "en": "Which web servers had hardware warnings this week?", "zh-TW": "這週哪些 web 伺服器有硬體警告？", "server": "hpe-ilo", "tool": "roster_events", "args": { "group": "web", "severity": ["warning"], "window": { "last": "7d" } } },
     { "en": "Is anything degraded on the db-01 server?", "zh-TW": "db-01 這台伺服器有哪個元件不正常？", "server": "hpe-ilo", "tool": "server_health", "args": { "target": "ilo-db-01" } },
     { "en": "Are all the web servers powered on?", "zh-TW": "web 伺服器都有開機嗎？", "server": "hpe-ilo", "tool": "power_state", "args": { "group": "web" } },
-    { "en": "What is the serial number and model of the web-02 server?", "zh-TW": "web-02 伺服器的序號與型號？", "server": "hpe-ilo", "tool": "hardware_inventory", "args": { "target": "ilo-web-02" } }
+    { "en": "What is the serial number and model of the web-02 server?", "zh-TW": "web-02 伺服器的序號與型號？", "server": "hpe-ilo", "tool": "hardware_inventory", "args": { "target": "ilo-web-02" } },
+    { "en": "Is jdoe's account locked or disabled?", "zh-TW": "jdoe 的帳號有沒有被鎖定或停用？", "server": "windows-ad", "tool": "account_status", "args": { "account": "jdoe" } },
+    { "en": "Find the account of someone named Chen.", "zh-TW": "幫我找姓 Chen 的帳號。", "server": "windows-ad", "tool": "account_search", "args": { "query": "chen" } },
+    { "en": "Who is in the helpdesk group?", "zh-TW": "helpdesk 群組有哪些人？", "server": "windows-ad", "tool": "group_members", "args": { "group": "helpdesk" } },
+    { "en": "Do all the domain controllers answer, and is their clock right?", "zh-TW": "網域控制站都有回應嗎？時間對不對？", "server": "windows-ad", "tool": "domain_controllers", "args": {} }
   ]
 }
