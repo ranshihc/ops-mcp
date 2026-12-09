@@ -75,6 +75,7 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 | `vm_state` | 清冊讀取 | 叢集、主機、VM | VM 所在主機的叢集 |
 | `vm_location` | 清冊讀取 | 叢集、主機、VM、datastore | VM 所在主機的叢集；只列出掛載在呼叫端叢集主機上的 datastore |
 | `host_state` | 清冊讀取 | 叢集、主機、VM | 主機的叢集 |
+| `host_vms` | 清冊讀取 | 叢集、主機、VM | 主機的叢集 |
 | `cluster_summary` | 清冊讀取 | 叢集、主機、VM | 該叢集 |
 | `datastore_usage` | 清冊讀取 | 叢集、主機、datastore | 掛載該 datastore 的主機所屬叢集 |
 | `recent_vm_moves` | 清冊讀取；`CreateCollectorForEvents`、`RewindCollector`、`ReadNextEvents`、`DestroyCollector` | 叢集、主機（給了 `vm` 時加上 VM）；搬移類事件 | 事件裡的叢集，或 VM 離開的叢集 |

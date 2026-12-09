@@ -48,6 +48,9 @@ UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 CANDIDATES = 20
 ROLE = {**{t.split('.')[-1]: 'landing' for t in MOVE_LANDING}, **{t: 'created' for t in MOVE_CREATED}}
 TASK_STATES = ('success', 'error', 'running', 'queued')
+POWER_STATES = ('poweredOn', 'poweredOff', 'suspended')
+# migrations name the host the VM left: an event of these types without it cannot be placed on or off a host
+SOURCE_HOST_TYPES = ('VmMigratedEvent', 'DrsVmMigratedEvent', 'VmRelocatedEvent')
 
 WINDOW_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -365,6 +368,69 @@ class Tools:
             r['limitations'].append('the host is not connected to vCenter: its state and usage figures are the last ones vCenter had')
         return self._with_errors(r, view, {h['id'], *(v['id'] for v in on_host)})
 
+    async def host_vms(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        """The VMs on one ESXi host now. Templates are not running VMs and are counted apart, as host_state does."""
+        api = 'PropertyCollector'
+        limit = self._limit(args)
+        want_power = args.get('powerState')
+        if want_power is not None and want_power not in POWER_STATES:
+            raise ToolError('invalid_param', 'invalid_enum', f'powerState must be one of: {", ".join(POWER_STATES)}')
+        view = await self._snapshot(ctx, {'vms'})
+        hosts = _match_host(view, args['host'])
+        r = self._snapshot_result(ctx, view, api)
+        if not hosts:
+            return self._err(ctx, api, 'not_found', 'not_in_inventory',
+                             'no ESXi host visible to this server has this name; this says nothing about hosts the '
+                             'vCenter account or the caller cannot see', time=r['time'], limitations=r['limitations'])
+        if len(hosts) > 1:
+            out = self._err(ctx, api, 'ambiguous', 'multiple_assets',
+                            f'{len(hosts)} hosts match; ask which one is meant, then use its full name or id',
+                            time=r['time'], limitations=r['limitations'])
+            out['facts'] = [{'id': h['id'], 'name': h.get('name'), 'cluster': (view.cluster_of_host(h) or {}).get('name')}
+                            for h in hosts[:CANDIDATES]]
+            return out
+        h = hosts[0]
+        on_host = [v for v in view.snap.vms if v.get('hostId') == h['id']]
+        # a template flag vCenter did not return leaves it unknown whether the VM is a running one: it is not listed
+        vms = [v for v in on_host if v.get('template') is False]
+        templates = sum(1 for v in on_host if v.get('template') is True)
+        unknown_kind = len(on_host) - len(vms) - templates
+        # a VM whose power state is not one of the three vCenter defines may or may not be the kind asked for: not
+        # listed, and the count is a lower bound
+        unknown_power = 0
+        if want_power is not None:
+            known = [v for v in vms if v.get('powerState') in POWER_STATES]
+            unknown_power = len(vms) - len(known)
+            vms = [v for v in known if v['powerState'] == want_power]
+        rows = [{'id': v['id'], 'name': v.get('name'), 'instanceUuid': v.get('instanceUuid'), 'powerState': v.get('powerState'),
+                 'guestHostName': v.get('guestHostName'), 'ipAddresses': v.get('ipAddresses') or [],
+                 'numCpu': v.get('numCpu'), 'memoryMB': v.get('memoryMB')} for v in vms]
+        rows.sort(key=lambda x: (_norm(x['name']), x['id']))
+        # a VM whose host vCenter did not return is on no host in the snapshot, but it may be on this one
+        no_host = {e.get('id') for e in view.snap.errors if e.get('property') == 'runtime.host'}
+        unplaced = sum(1 for v in view.snap.vms if v.get('hostId') is None and v['id'] in no_host)
+        gaps: list[str] = []
+        if view.restricted:
+            # whatever vCenter returned for VMs outside the caller's clusters: a fixed note, so it tells nothing about them
+            r['limitations'].append('a VM for which vCenter returns no host is not shown to this caller, so it is neither listed nor counted here')
+        elif unplaced:
+            gaps.append(f'vCenter did not return the host of {unplaced} VM(s); any of them may be on this host and is not listed')
+        if unknown_kind:
+            gaps.append(f'{unknown_kind} VM(s) on this host have a template flag that cannot be read, so it is not known whether they '
+                        'are running VMs; they are not listed')
+        if unknown_power:
+            gaps.append(f'{unknown_power} VM(s) on this host have a power state that cannot be read, so it is not known whether they are '
+                        f'{want_power}; they are not listed')
+        r['limitations'].append(f'VMs on host {h.get("name")}; each page reads the inventory again, so a VM that moves between pages can be skipped or listed twice')
+        if templates:
+            r['limitations'].append(f'{templates} template(s) on this host are not listed (they are not running VMs; host_state counts them apart)')
+        r['limitations'] += gaps
+        if gaps:
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'some VMs could not be placed on or off this host'
+        r = self._with_errors(r, view, {h['id'], *(v['id'] for v in on_host)})
+        return self._page(ctx, 'host_vms', args, r, rows, limit, not gaps)
+
     async def cluster_summary(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'PropertyCollector'
         view = await self._snapshot(ctx, {'vms'})
@@ -458,7 +524,15 @@ class Tools:
             z = state.get('z', 0)  # type: ignore[union-attr]
             v = state.get('v')  # type: ignore[union-attr]
             lost = state.get('L')  # type: ignore[union-attr]
-            ok = (v is None or isinstance(v, str)) and all(isinstance(x, int) and not isinstance(x, bool) for x in (s, e, req_end, z)) and isinstance(clipped, bool) \
+            hu = state.get('hu', 0)  # type: ignore[union-attr]
+            hn = state.get('hn')  # type: ignore[union-attr]
+            hg = state.get('hg')  # type: ignore[union-attr]
+            ids = [state.get(k) for k in ('hi', 'vi', 'vn')]  # type: ignore[union-attr]
+            tk = state.get('tk')  # type: ignore[union-attr]
+            ta = state.get('ta')  # type: ignore[union-attr]
+            d = state.get('d', 0)  # type: ignore[union-attr]
+            ok = (v is None or isinstance(v, str)) and all(isinstance(x, int) and not isinstance(x, bool) for x in (s, e, req_end, z, hu, d)) and isinstance(clipped, bool) and 0 <= hu <= d \
+                and (hn is None or isinstance(hn, str)) and (hg is None or isinstance(hg, bool)) and all(x is None or isinstance(x, str) for x in ids)                 and (ta is None or isinstance(ta, bool)) and (tk is None or (isinstance(tk, list) and len(tk) <= 4 and all(isinstance(x, str) for x in tk))) \
                 and (b is None or (isinstance(b, list) and len(b) == 3 and isinstance(b[0], str) and isinstance(b[1], int))) \
                 and (lost is None or (isinstance(lost, list) and len(lost) == 2 and all(isinstance(x, str) for x in lost)))
         except (TypeError, KeyError, ValueError):
@@ -506,7 +580,8 @@ class Tools:
 
     async def _history_page(self, ctx: ToolContext, tool: str, args: dict[str, Any], api: str, what: str, time_field: str,
                             w: ParsedWindow, state: dict[str, Any] | None, notes: list[str],
-                            fetch: Any, keep: Any, finish: Any = None) -> dict[str, Any]:
+                            fetch: Any, keep: Any, finish: Any = None, carry: dict[str, Any] | None = None,
+                            gaps: list[str] | None = None) -> dict[str, Any]:
         """One page of a history tool, oldest first.
 
         The collector is read oldest first (as vCenter keeps it) in batches of at most events.maxRead records, each
@@ -613,6 +688,12 @@ class Tools:
             else:
                 r['limitations'].append(f'vCenter removed old {what} while the pages were read: {what} after {lost[0]} '
                                         f'and before {lost[1]} may be missing')
+        if gaps:
+            # a condition of the first page that no longer holds: what was read may be incomplete for the question asked
+            complete = False
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'the question changed while the pages were read'
+            r['limitations'] += gaps
         more = not exhausted
         progressed = last != after
         give_up = False
@@ -632,8 +713,22 @@ class Tools:
         delivered = int(state.get('d', 0)) if state else 0
         times = [row.get(time_field) for _, row in out]
         total = delivered + len(out)
+        # rows that may or may not belong to the question (hostUnknown): counted apart, and carried in the cursor for the
+        # rows delivered, so the pages after this one count them once and never forget them
+        unknown_before = int(state.get('hu', 0)) if state else 0
+        flags = [bool(row.get('hostUnknown')) for _, row in out]
+        unknown = unknown_before + sum(flags)
         r['facts'] = [row for _, row in out]
-        r['count'] = exact_count(total, 'rows') if complete and not more else lower_bound_count(total, 'rows')
+        r['count'] = (exact_count(total - unknown, 'rows') if complete and not more and not unknown
+                      else lower_bound_count(total - unknown, 'rows'))
+        if unknown:
+            r['limitations'].append(f'{unknown} event(s) read so far name no host (or no source host on a migration), so it is not known '
+                                    'whether they concern the host asked for; such an event carries hostUnknown: true where it is listed (on this '
+                                    'page or a later one) and is not in the count, which is the '
+                                    f'{total - unknown} event(s) read so far that are known to concern it')
+            if r['coverage']['source'] == 'full':
+                r['coverage']['source'] = 'partial'
+                r['coverage']['reason'] = 'some events do not say which host they concern'
         if more and progressed and not full:
             # the page ended on the time limit, not on `limit`
             r['coverage']['truncated']['byTime'] = True
@@ -655,7 +750,7 @@ class Tools:
                 return None
             st = {'w': [w.start_ms, w.end_ms, _parse_ms(w.requested['end']), w.clipped], 'b': list(b) if b else None,
                   'o': oldest, 'or': oldest_read, 'd': delivered + n, 'z': stalls if n == len(out) else 0,
-                  'v': times[n - 1] if n else shown, 'L': lost}
+                  'v': times[n - 1] if n else shown, 'L': lost, 'hu': unknown_before + sum(flags[:n]), **(carry or {})}
             return ctx.cursors.encode(ctx.caller.name, tool, args, 0, now, st)
 
         return fit_page(r, ctx.max_response_bytes, cursor_for)
@@ -668,7 +763,25 @@ class Tools:
         by_name: str | None = None
         view: View | None = None
         notes: list[str] = []
-        if 'vm' in args:
+        carry: dict[str, Any] = {}
+        kept_vm = state.get('vi') if state else None
+        kept_name = state.get('vn') if state else None
+        if 'vm' in args and (kept_vm or kept_name):
+            # a later page: the VM of the first page, never the one the text means now
+            view = await self._snapshot(ctx, {'vms'})
+            matches, value = _match_vm(view, args['vm'])
+            vm_id, by_name = kept_vm, kept_name
+            now_ids = [m[0]['id'] for m in matches]
+            if kept_name:
+                notes.append('no VM with this name was in vCenter when the paging began (or visible to the caller); events are matched by '
+                             'the name the VM had at the time of each event')
+                if now_ids:
+                    notes.append('a VM with this name is in vCenter now; its events carry the same name, so they are listed with the others')
+            elif now_ids and (len(now_ids) > 1 or now_ids[0] != kept_vm):
+                notes.append(f'the VM text now refers to another VM (or to several); the events read are those of {kept_vm}, '
+                             'the VM it meant on the first page')
+            carry['vi'], carry['vn'] = vm_id, by_name
+        elif 'vm' in args:
             view = await self._snapshot(ctx, {'vms'})
             matches, value = _match_vm(view, args['vm'])
             if len(matches) > 1:
@@ -686,10 +799,111 @@ class Tools:
                 by_name = _norm(value)
                 notes.append('no VM with this name is in vCenter now (or visible to the caller); events are matched by '
                              'the name the VM had at the time of each event')
+            carry['vi'], carry['vn'] = vm_id, by_name
         cluster = _norm(plain_text(args['cluster'], 'cluster', 80)) if 'cluster' in args else None
         if view is None:
             view = await self._snapshot(ctx, set())
         v = view
+        # events name hosts by the name vCenter gave them: the host asked for is turned into that name. The name of the
+        # first page is kept in the cursor, so a host renamed (or lost) while the pages are read does not change the
+        # question: later pages match the name of the first page (and the current one), and say what changed
+        host_names: set[str] = set()
+        gaps: list[str] = []
+        host_id: str | None = None
+        taken: set[str] = set()
+        all_taken = False
+        if 'host' in args:
+            first = state.get('hn') if state else None
+            first_id = state.get('hi') if state else None
+            hosts = _match_host(view, args['host'])
+            htext = plain_text(args['host'], 'host', 253)
+            if first:
+                # a later page: the host (id and name) of the first page; only that host's current name is added, and what
+                # the text asked for means now is never used
+                host_names.add(first)
+                problems: list[str] = []
+                cur = view.hosts.get(first_id) if first_id else None
+                cur_name = _norm(cur.get('name')) if cur else ''
+                if first_id:
+                    if cur is None:
+                        problems.append('the host is no longer in the inventory (or no longer visible to the caller)')
+                    elif not cur_name:
+                        problems.append('the host now has no readable name')
+                    elif cur_name != first:
+                        host_names.add(cur_name)
+                        problems.append('the host has another name')
+                    if len(hosts) > 1:
+                        problems.append('the text asked for now matches several hosts, which are not used')
+                    elif hosts and hosts[0]['id'] != first_id:
+                        problems.append('the text asked for now means another host, which is not used')
+                elif hosts:
+                    problems.append('the name asked for now matches a host in the inventory, which is not used')
+                if problems or (state and state.get('hg')):
+                    carry['hg'] = True
+                    named = f' and its current name "{cur_name}"' if cur_name and cur_name != first else ''
+                    gaps.append(f'the host asked for changed while the pages were read ({"; ".join(problems) or "as on an earlier page"}): '
+                                f'events are matched by the name it had on the first page ("{first}"{named}); events that name it in '
+                                'another way may be missing')
+                carry['hn'], carry['hi'] = first, first_id
+            else:
+                now_name: str | None = None
+                if len(hosts) > 1:
+                    r = self._err(ctx, api, 'ambiguous', 'multiple_assets', f'{len(hosts)} hosts match; use the full name or id',
+                                  limitations=view.scope_notes())
+                    r['facts'] = [{'id': h['id'], 'name': h.get('name'), 'cluster': (view.cluster_of_host(h) or {}).get('name')}
+                                  for h in hosts[:CANDIDATES]]
+                    return r
+                if hosts:
+                    now_name = _norm(hosts[0].get('name'))
+                    if not now_name:
+                        # events name hosts by name only: without it nothing can be selected, and an unfiltered history is not an answer
+                        return self._err(ctx, api, 'failed', 'host_name_unreadable',
+                                         'vCenter did not return the name of this host, and events name hosts by name, so the events '
+                                         'of this host cannot be selected', limitations=view.scope_notes())
+                elif MOREF['host'].fullmatch(htext) or is_ipv4(htext):
+                    return self._err(ctx, api, 'not_found', 'not_in_inventory',
+                                     'no ESXi host visible to this server has this id or address; events name hosts, so a host that '
+                                     'is gone is asked for by the name it had', limitations=view.scope_notes())
+                else:
+                    now_name = _norm(name_or_ip(htext, 'host')[0])
+                if not hosts:
+                    notes.append('no host with this name is in vCenter now (or visible to the caller); events are matched by the host '
+                                 'name in each event')
+                host_names.add(now_name or '')
+                carry['hn'], carry['hi'] = now_name, hosts[0]['id'] if hosts else None
+            host_names.discard('')
+            host_id = carry['hi']
+            if host_id:
+                # names the other hosts of the inventory carry now: an event that names the host without an id and uses one of
+                # them cannot be told from an event of that other host
+                taken = {_norm(h.get('name')) for hid, h in view.hosts.items() if hid != host_id}
+                # a name seen in use by another host stays in the cursor: when that host gives it up, the events of the time
+                # it was in use are still not known to be this host's
+                old_tk = set(state.get('tk') or []) if state else set()
+                taken |= old_tk
+                # every name seen in use by another host is kept (not only those the host has now), so a name the host gives up
+                # and takes again later is still known; past four names, every hit by name alone stays unattributed
+                seen = sorted(old_tk | (host_names & taken))
+                all_taken = bool(state and state.get('ta')) or len(seen) > 4
+                if seen or all_taken:
+                    carry['hg'] = True
+                    carry['tk'] = seen[:4]
+                    if all_taken:
+                        carry['ta'] = True
+                    gaps.append('a name of the host asked for is, or was while the pages were read, used by another host of the '
+                                'inventory, so an event that names the host without its id cannot be attributed and is marked '
+                                'hostUnknown: true')
+
+        def side(ref: Any, name: Any) -> str:
+            """One end of an event against the host asked for: yes, no, maybe (the name is also another host's) or none."""
+            if ref and host_id:
+                return 'yes' if ref == host_id else 'no'
+            n = _norm(name)
+            if not n:
+                return 'none'
+            if n in host_names:
+                return 'maybe' if n in taken or all_taken else 'yes'
+            return 'no'
 
         def keep(e: dict[str, Any]) -> dict[str, Any] | None:
             # the caller sees an event when its cluster (or the cluster it left) is in scope
@@ -699,7 +913,18 @@ class Tools:
                 return None
             if by_name and by_name not in (_norm(e.get('vmName')), _norm(e.get('oldName')), _norm(e.get('newName'))):
                 return None
-            return {**e, 'role': ROLE.get(e.get('type', ''), 'identity')}
+            row = {**e, 'role': ROLE.get(e.get('type', ''), 'identity')}
+            if host_names:
+                dest, src = side(e.get('hostId'), e.get('host')), side(e.get('sourceHostId'), e.get('sourceHost'))
+                if 'yes' in (dest, src):
+                    pass
+                elif dest in ('maybe', 'none') or src == 'maybe' or (src == 'none' and e.get('type') in SOURCE_HOST_TYPES):
+                    # the event does not say where the VM was (or left), or only by a name another host uses now: it may
+                    # concern the host, so it is listed and marked
+                    row['hostUnknown'] = True
+                else:
+                    return None
+            return row
 
         def fetch(begin: int, end: int, n: int, deadline: float, with_oldest: bool, after: HistoryKey | None) -> HistoryRead:
             return self.source.events(MOVE_TYPES, begin, end, vm_id, n, deadline, with_oldest, after)
@@ -707,7 +932,8 @@ class Tools:
         notes = view.scope_notes() + notes + [
             'oldest first. landing: the VM arrived at or was started on "host"; created: the VM was made on "host"; '
             'identity: removal or renaming']
-        return await self._history_page(ctx, 'recent_vm_moves', args, api, 'events', 'time', w, state, notes, fetch, keep)
+        return await self._history_page(ctx, 'recent_vm_moves', args, api, 'events', 'time', w, state, notes, fetch, keep,
+                                        carry=carry, gaps=gaps)
 
     async def recent_tasks(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'TaskManager'
@@ -802,6 +1028,12 @@ class Tools:
                'counts of one ESXi host, as vCenter sees it now.',
                _obj({'host': _str('host name as registered in vCenter (FQDN, short name or IP) or host id (host-12)')}, ['host']),
                self.host_state),
+            mk('host_vms', 'VMs on one ESXi host now',
+               'The VMs registered on one ESXi host now (templates are counted apart), as vCenter sees it: name, power state, '
+               'guest name and addresses, CPU and memory. Optionally only one power state. Paged, sorted by name.',
+               _obj({'host': _str('host name as registered in vCenter (FQDN, short name or IP) or host id (host-12)'),
+                     'powerState': {'type': 'string', 'enum': list(POWER_STATES)}, 'limit': limit, 'cursor': cursor}, ['host']),
+               self.host_vms),
             mk('cluster_summary', 'Summary of clusters',
                'DRS and HA settings, host states, VM counts and CPU / memory totals and usage of one cluster or of every '
                'cluster the caller may see.', _obj({'cluster': _str('cluster name (exact, case-insensitive); omit for all', 80)}, []),
@@ -814,10 +1046,11 @@ class Tools:
             mk('recent_vm_moves', 'VM moves and starts from vCenter events',
                'vCenter events that show where VMs went: migrations (manual, DRS, relocation), HA restarts, power-ons, '
                'registrations, creations, removals and renames, oldest first, for a window. Optionally one VM (also one '
-               'that no longer exists, by the name it had) or one cluster. Only as far back as vCenter keeps events. Paged: '
+               'that no longer exists, by the name it had), one cluster or one host (moves onto or off it). Only as far back as vCenter keeps events. Paged: '
                'for the latest event, follow nextCursor to the last page or ask for a short window.',
-               _obj({'window': WINDOW_SCHEMA, 'vm': vm, 'cluster': _str('cluster name', 80), 'limit': limit, 'cursor': cursor},
-                    ['window']), self.recent_vm_moves),
+               _obj({'window': WINDOW_SCHEMA, 'vm': vm, 'cluster': _str('cluster name', 80),
+                     'host': _str('host name as registered in vCenter (FQDN, short name or IP) or host id (host-12); a host that is gone: the name it had'),
+                     'limit': limit, 'cursor': cursor}, ['window']), self.recent_vm_moves),
             mk('recent_tasks', 'Recent vCenter tasks',
                'vCenter tasks queued in a window, oldest first: what was done, to which object, by whom, state and error. '
                'Optionally one VM or one host, and one state. Paged: for the latest task, follow nextCursor to the last page '

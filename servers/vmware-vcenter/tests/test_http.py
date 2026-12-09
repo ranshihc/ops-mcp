@@ -17,7 +17,7 @@ from ops_mcp_vmware_vcenter.config import VCenterConfig
 from ops_mcp_vmware_vcenter.main import build
 
 ACCEPT = {'content-type': 'application/json', 'accept': 'application/json, text/event-stream'}
-TOOLS = ['cluster_summary', 'datastore_usage', 'host_state', 'recent_tasks', 'recent_vm_moves', 'resolve_vm', 'vm_location',
+TOOLS = ['cluster_summary', 'datastore_usage', 'host_state', 'host_vms', 'recent_tasks', 'recent_vm_moves', 'resolve_vm', 'vm_location',
          'vm_state']
 EXAMPLE = Path(__file__).resolve().parents[1] / 'config.example.json'
 

@@ -677,8 +677,500 @@ def test_unexpected_source_errors_do_not_leak_text(env: Env) -> None:
 
 def test_every_tool_is_read_only_annotated_and_strict() -> None:
     e = Env()
-    assert sorted(e.defs) == sorted(['resolve_vm', 'vm_state', 'vm_location', 'host_state', 'cluster_summary',
+    assert sorted(e.defs) == sorted(['resolve_vm', 'vm_state', 'vm_location', 'host_state', 'host_vms', 'cluster_summary',
                                      'datastore_usage', 'recent_vm_moves', 'recent_tasks'])
     for t in e.defs.values():
         assert t.input_schema['additionalProperties'] is False
         t.validator()
+
+
+# ---- host_vms (VMs on one host now) --------------------------------------------------------------------------------
+
+def test_host_vms_lists_the_vms_of_one_host_by_each_kind_of_host_name(env: Env) -> None:
+    host_state = env.call('host_state', {'host': 'esx-01.example.local'})['facts'][0]
+    for arg in ('esx-01.example.local', 'esx-01', 'host-1', 'ESX-01'):
+        r = env.call('host_vms', {'host': arg})
+        assert r['status'] == 'ok' and r['coverage']['source'] == 'full', arg
+        assert [f['name'] for f in r['facts']] == ['app', 'web-01'], arg
+        # the same VMs host_state counts: templates are counted apart there and not listed here
+        assert r['count'] == {'value': host_state['vmCount'], 'precision': 'exact', 'unit': 'rows'}, arg
+        assert any('1 template(s) on this host are not listed' in x for x in r['limitations']), arg
+    web = env.call('host_vms', {'host': 'host-1'})['facts'][1]
+    assert (web['id'], web['powerState'], web['guestHostName'], web['ipAddresses']) == ('vm-101', 'poweredOn', 'web-01.example.local', ['192.0.2.11', '2001:db8::11'])
+    # a host with no template has no template note
+    off = env.call('host_vms', {'host': 'host-2'})
+    assert [f['name'] for f in off['facts']] == ['db (old)'] and not any('template' in x for x in off['limitations'])
+
+
+def test_host_vms_by_power_state_and_the_clean_empty_answer(env: Env) -> None:
+    assert [f['name'] for f in env.call('host_vms', {'host': 'host-2', 'powerState': 'poweredOff'})['facts']] == ['db (old)']
+    on = env.call('host_vms', {'host': 'host-1', 'powerState': 'poweredOn'})
+    assert on['count']['value'] == 2 and on['count']['precision'] == 'exact'
+    none = env.call('host_vms', {'host': 'host-2', 'powerState': 'poweredOn'})
+    assert (none['status'], none['facts'], none['count']['value'], none['count']['precision']) == ('ok', [], 0, 'exact')
+    assert env.call('host_vms', {'host': 'host-1', 'powerState': 'on'})['status'] == 'invalid_param'
+
+
+def test_host_vms_a_power_state_that_cannot_be_read_is_not_taken_as_a_mismatch(env: Env) -> None:
+    for v in env.src.snap.vms:
+        if v['id'] == 'vm-102':
+            v['powerState'] = None
+    # no power filter: the VM is listed, its state null, and the count is exact
+    plain = env.call('host_vms', {'host': 'host-1'})
+    assert [f['name'] for f in plain['facts']] == ['app', 'web-01'] and plain['count']['precision'] == 'exact'
+    # with a power filter it may be of the kind asked for: not listed, and the count is a lower bound, partial
+    r = env.call('host_vms', {'host': 'host-1', 'powerState': 'poweredOn'})
+    assert [f['name'] for f in r['facts']] == ['web-01']
+    assert (r['status'], r['count']['precision'], r['coverage']['source']) == ('partial', 'lower_bound', 'partial')
+    assert any('1 VM(s) on this host have a power state that cannot be read' in x for x in r['limitations'])
+
+
+def test_host_vms_not_found_ambiguous_and_scope(env: Env) -> None:
+    assert env.call('host_vms', {'host': 'esx-99'})['status'] == 'not_found'
+    # a host outside the caller's clusters is not found, the same as one that does not exist
+    assert env.call('host_vms', {'host': 'esx-03'}, 'prod-a-team')['status'] == 'not_found'
+    mine = env.call('host_vms', {'host': 'esx-01'}, 'prod-a-team')
+    assert [f['name'] for f in mine['facts']] == ['app', 'web-01'] and mine['count']['precision'] == 'exact'
+    env.src.snap.hosts.append({**env.src.snap.hosts[0], 'id': 'host-9', 'name': 'esx-01.other.local'})
+    amb = env.call('host_vms', {'host': 'esx-01'})
+    assert amb['status'] == 'ambiguous' and sorted(f['id'] for f in amb['facts']) == ['host-1', 'host-9']
+    assert env.call('host_vms', {'host': 'host-9'})['facts'] == []
+
+
+def _same_but_ids(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    drop = ('requestId', 'time', 'source')
+    return {k: v for k, v in a.items() if k not in drop} == {k: v for k, v in b.items() if k not in drop}
+
+
+def test_host_vms_a_vm_whose_host_vcenter_did_not_return_may_be_on_the_host(env: Env) -> None:
+    # control: no such error, exact
+    assert env.call('host_vms', {'host': 'host-1'})['count']['precision'] == 'exact'
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-108', 'property': 'runtime.host', 'fault': 'NoPermission'}]
+    r = env.call('host_vms', {'host': 'host-1'})
+    assert (r['status'], r['count']['precision'], r['coverage']['source']) == ('partial', 'lower_bound', 'partial')
+    assert any('did not return the host of 1 VM(s)' in x for x in r['limitations'])
+    # a limited caller cannot see that VM: what it gets does not depend on it, with or without the error
+    lim = env.call('host_vms', {'host': 'host-1'}, 'prod-a-team')
+    assert 'vm-108' not in json.dumps(lim)
+    env.src.snap.errors = []
+    clean = env.call('host_vms', {'host': 'host-1'}, 'prod-a-team')
+    assert _same_but_ids(lim, clean)
+    assert (lim['status'], lim['count']['precision'], lim['coverage']['source']) == ('ok', 'exact', 'full')
+    assert any('no host is not shown to this caller' in x for x in lim['limitations'])
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-108', 'property': 'runtime.host', 'fault': 'NoPermission'}]
+    # an error on another property does not matter
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-108', 'property': 'guest.net', 'fault': 'NoPermission'}]
+    assert env.call('host_vms', {'host': 'host-1'})['count']['precision'] == 'exact'
+
+
+def test_host_vms_pages_list_every_vm_once(env: Env) -> None:
+    seen: list[str] = []
+    r = env.call('host_vms', {'host': 'host-1', 'limit': 1})
+    seen += [f['name'] for f in r['facts']]
+    assert r['nextCursor'] is not None
+    r = env.call('host_vms', {'host': 'host-1', 'limit': 1, 'cursor': r['nextCursor']})
+    seen += [f['name'] for f in r['facts']]
+    assert seen == ['app', 'web-01'] and r['nextCursor'] is None and r['count']['value'] == 2
+
+
+# ---- recent_vm_moves with a host -----------------------------------------------------------------------------------
+
+def test_moves_of_one_host_are_events_that_land_on_it_or_leave_it(env: Env) -> None:
+    # 14 (removed on esx-03) is no move of esx-01; 13 (a rename that names no host) may concern it and is marked
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01.example.local'})
+    assert [e['key'] for e in r['facts']] == [10, 11, 12, 13, 15]
+    assert [e['key'] for e in r['facts'] if e.get('hostUnknown')] == [13]
+    assert (r['status'], r['coverage']['source']) == ('partial', 'partial')
+    # the count is of the events known to concern the host; the unknown one is named apart and the count is a lower bound
+    assert r['count'] == {'value': 4, 'precision': 'lower_bound', 'unit': 'rows'}
+    assert any('1 event(s) read so far name no host' in x and 'hostUnknown: true' in x and 'the 4 event(s)' in x for x in r['limitations'])
+    # the same host by short name and by id
+    assert [e['key'] for e in env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01'})['facts']] == [10, 11, 12, 13, 15]
+    assert [e['key'] for e in env.call('recent_vm_moves', {'window': WIN, 'host': 'host-1'})['facts']] == [10, 11, 12, 13, 15]
+    assert [e['key'] for e in env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-02'})['facts']] == [11, 13]
+    assert [e['key'] for e in env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-03'})['facts']] == [12, 13, 14]
+
+
+def test_moves_of_one_host_without_an_event_that_does_not_say_are_full(env: Env) -> None:
+    env.src.events_rows = [e for e in env.src.events_rows if e['key'] != 13]
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-02'})
+    assert [e['key'] for e in r['facts']] == [11]
+    assert (r['status'], r['coverage']['source']) == ('ok', 'full')
+    assert not any(e.get('hostUnknown') for e in r['facts']) and not any('hostUnknown' in x for x in r['limitations'])
+    assert r['count'] == {'value': 1, 'precision': 'exact', 'unit': 'rows'}
+    # a host with no event in the window: a clean, empty, complete answer
+    env.src.snap.hosts.append({**env.src.snap.hosts[0], 'id': 'host-9', 'name': 'esx-09.example.local'})
+    empty = env.call('recent_vm_moves', {'window': WIN, 'host': 'host-9'})
+    assert (empty['status'], empty['facts'], empty['count']['value']) == ('ok', [], 0)
+
+
+def test_a_migration_that_does_not_name_the_host_it_left_may_have_left_the_host(env: Env) -> None:
+    env.src.events_rows = [e for e in env.src.events_rows if e['key'] != 13]
+    env.src.events_rows.append(ev('2026-01-09T06:00:00.000Z', 'VmMigratedEvent', 'web-01', 'vm-101', 'esx-03.example.local', 'prod-b', 17))
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01'})
+    assert [e['key'] for e in r['facts']] == [10, 11, 12, 17, 15]
+    assert [e['key'] for e in r['facts'] if e.get('hostUnknown')] == [17]
+    # on the host it landed on it is a plain match
+    on3 = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-03'})
+    assert 17 in [e['key'] for e in on3['facts']] and not any(e.get('hostUnknown') and e['key'] == 17 for e in on3['facts'])
+
+
+def test_moves_of_a_host_that_is_gone_match_the_name_it_had_and_an_id_or_address_is_not_found(env: Env) -> None:
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-07.example.local'})
+    assert any('no host with this name is in vCenter now' in x for x in r['limitations'])
+    assert [e['key'] for e in r['facts']] == [13]  # only the event that names no host
+    assert env.call('recent_vm_moves', {'window': WIN, 'host': 'host-99'})['status'] == 'not_found'
+    assert env.call('recent_vm_moves', {'window': WIN, 'host': '192.0.2.50'})['status'] == 'not_found'
+    assert env.call('recent_vm_moves', {'window': WIN, 'host': 'bad host'})['status'] == 'invalid_param'
+
+
+def test_moves_with_a_host_and_other_filters_and_paging(env: Env) -> None:
+    both = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-02', 'vm': 'web-01'})
+    assert [e['key'] for e in both['facts']] == [11]
+    seen: list[int] = []
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01', 'limit': 2})
+    seen += [e['key'] for e in r['facts']]
+    for _ in range(6):
+        if not r['nextCursor']:
+            break
+        r = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01', 'limit': 2, 'cursor': r['nextCursor']})
+        seen += [e['key'] for e in r['facts']]
+    assert seen == [10, 11, 12, 13, 15]
+    # a limited caller sees only events of its clusters
+    lim = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01'}, 'prod-a-team')
+    assert {e['key'] for e in lim['facts']} <= {10, 11, 12, 13, 15} and 10 in {e['key'] for e in lim['facts']}
+    env.src.snap.hosts.append({**env.src.snap.hosts[0], 'id': 'host-9', 'name': 'esx-01.other.local'})
+    amb = env.call('recent_vm_moves', {'window': WIN, 'host': 'esx-01'})
+    assert amb['status'] == 'ambiguous' and sorted(f['id'] for f in amb['facts']) == ['host-1', 'host-9']
+
+
+# ---- review: unreadable kind and power state, host without a name, unknown events across pages ----------------------
+
+@pytest.mark.parametrize('state', ['', 'notReported', 'unknown-state'])
+def test_host_vms_a_power_state_vcenter_does_not_define_is_not_taken_as_a_mismatch(env: Env, state: str) -> None:
+    for v in env.src.snap.vms:
+        if v['id'] == 'vm-102':
+            v['powerState'] = state
+    plain = env.call('host_vms', {'host': 'host-1'})
+    assert [f['name'] for f in plain['facts']] == ['app', 'web-01'] and plain['count']['precision'] == 'exact'
+    r = env.call('host_vms', {'host': 'host-1', 'powerState': 'poweredOn'})
+    assert [f['name'] for f in r['facts']] == ['web-01']
+    assert (r['status'], r['count']['precision'], r['coverage']['source']) == ('partial', 'lower_bound', 'partial')
+    assert any('1 VM(s) on this host have a power state that cannot be read' in x for x in r['limitations'])
+    # a state that is known and differs is simply not of the kind asked for
+    off = env.call('host_vms', {'host': 'host-1', 'powerState': 'suspended'})
+    assert off['facts'] == [] and off['count']['precision'] == 'lower_bound' and off['status'] == 'partial'
+
+
+def test_host_vms_a_template_flag_that_cannot_be_read_is_not_taken_as_a_running_vm(env: Env) -> None:
+    control = env.call('host_vms', {'host': 'host-1'})
+    assert [f['name'] for f in control['facts']] == ['app', 'web-01'] and control['count']['precision'] == 'exact'
+    assert any('1 template(s) on this host are not listed' in x for x in control['limitations'])
+    for v in env.src.snap.vms:
+        if v['id'] == 'vm-102':
+            v['template'] = None
+    r = env.call('host_vms', {'host': 'host-1'})
+    assert [f['name'] for f in r['facts']] == ['web-01']
+    assert (r['status'], r['count']['value'], r['count']['precision'], r['coverage']['source']) == ('partial', 1, 'lower_bound', 'partial')
+    assert any('1 VM(s) on this host have a template flag that cannot be read' in x for x in r['limitations'])
+    assert any('1 template(s) on this host are not listed' in x for x in r['limitations'])
+    r2 = env.call('host_vms', {'host': 'host-1', 'powerState': 'poweredOn'})
+    assert (r2['status'], r2['count']['precision']) == ('partial', 'lower_bound')
+
+
+def test_moves_of_a_host_whose_name_vcenter_did_not_return_cannot_be_selected(env: Env) -> None:
+    for h in env.src.snap.hosts:
+        if h['id'] == 'host-1':
+            h['name'] = None
+    r = env.call('recent_vm_moves', {'window': WIN, 'host': 'host-1'})
+    assert r['status'] == 'failed' and r['reason']['code'] == 'host_name_unreadable'
+    assert r['facts'] == []
+    # a host that has its name is unaffected, and a call without a host is the whole history
+    assert env.call('recent_vm_moves', {'window': WIN, 'host': 'host-2'})['status'] == 'partial'
+    assert len(env.call('recent_vm_moves', {'window': WIN})['facts']) == 6
+
+
+def test_events_that_may_concern_the_host_stay_counted_apart_over_every_page(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 2}
+    p1 = env.call('recent_vm_moves', args)
+    p2 = env.call('recent_vm_moves', {**args, 'cursor': p1['nextCursor']})
+    p3 = env.call('recent_vm_moves', {**args, 'cursor': p2['nextCursor']})
+    assert [[e['key'] for e in p['facts']] for p in (p1, p2, p3)] == [[10, 11], [12, 13], [15]]
+    assert [e.get('hostUnknown') for e in p2['facts']] == [None, True]
+    # the first page has nothing unknown yet; from the page that lists event 13 on, every page is partial and says so
+    assert not any('hostUnknown' in x for x in p1['limitations'])
+    assert (p2['status'], p2['coverage']['source']) == ('partial', 'partial')
+    assert p3['nextCursor'] is None
+    assert (p3['status'], p3['coverage']['source']) == ('partial', 'partial')
+    assert p3['count'] == {'value': 4, 'precision': 'lower_bound', 'unit': 'rows'}
+    assert any('1 event(s) read so far name no host' in x for x in p3['limitations'])
+    # without the unknown event the same paging ends exact and full
+    env.src.events_rows = [e for e in env.src.events_rows if e['key'] != 13]
+    q1 = env.call('recent_vm_moves', args)
+    q2 = env.call('recent_vm_moves', {**args, 'cursor': q1['nextCursor']})
+    assert (q2['status'], q2['coverage']['source'], q2['count']) == ('ok', 'full', {'value': 4, 'precision': 'exact', 'unit': 'rows'})
+
+
+@pytest.mark.parametrize('limit', [5, 14])
+@pytest.mark.parametrize('budget', range(4096, 5600, 97))
+def test_unknown_host_events_are_counted_once_whatever_the_byte_limit_cuts(budget: int, limit: int) -> None:
+    common = {**json.loads(Env().cfg.common.model_dump_json()), 'maxResponseBytes': budget}
+    e = Env(common=common)
+    rows = []
+    for i in range(1, 15):
+        t = f'2026-01-09T{i:02d}:00:00.000Z'
+        # every third event names no host: it may or may not concern esx-01
+        host = None if i % 3 == 0 else 'esx-01.example.local'
+        rows.append(ev(t, 'VmRenamedEvent' if host is None else 'VmPoweredOnEvent', 'web-01', 'vm-101', host, 'prod-a', 200 + i))
+    e.src.events_rows = rows
+    unknown = [200 + i for i in range(1, 15) if i % 3 == 0]
+    keys, pages = page_through(e, 'recent_vm_moves', {'window': WIN, 'host': 'host-1', 'limit': limit})
+    assert keys == [200 + i for i in range(1, 15)]
+    marked = [x['key'] for p in pages for x in p['facts'] if x.get('hostUnknown')]
+    assert marked == unknown
+    last = pages[-1]
+    assert last['count'] == {'value': 14 - len(unknown), 'precision': 'lower_bound', 'unit': 'rows'}
+    assert last['coverage']['source'] == 'partial'
+    assert any(f'{len(unknown)} event(s) read so far name no host' in x for x in last['limitations'])
+    # the note never says a page lists rows it may not hold: a cut page leaves a row for the next one
+    assert all(not any('each is listed' in x for x in p['limitations']) for p in pages)
+    assert any('where it is listed' in x for x in last['limitations'])
+    # what a page says it has read never goes below what it and the pages before it delivered
+    delivered_unknown = 0
+    for p in pages:
+        delivered_unknown += sum(1 for x in p['facts'] if x.get('hostUnknown'))
+        said = [int(x.split(' ', 1)[0]) for x in p['limitations'] if 'event(s) read so far name no host' in x]
+        assert delivered_unknown == 0 or (said and said[0] >= delivered_unknown)
+
+
+def _page_with(env: Env, args: dict[str, Any], change: Any) -> list[dict[str, Any]]:
+    """Pages of recent_vm_moves; `change` is called once, after the first page."""
+    pages = [env.call('recent_vm_moves', args)]
+    change()
+    while pages[-1]['nextCursor'] and len(pages) < 20:
+        pages.append(env.call('recent_vm_moves', {**args, 'cursor': pages[-1]['nextCursor']}))
+    return pages
+
+
+def _rename_host(env: Env, name: str | None) -> None:
+    for h in env.src.snap.hosts:
+        if h['id'] == 'host-1':
+            h['name'] = name
+
+
+def test_a_host_renamed_while_paging_does_not_end_the_moves_early_or_claim_they_are_complete(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    # control: nothing changes
+    clean = _page_with(env, args, lambda: None)
+    assert [x['key'] for p in clean for x in p['facts']] == [10, 11, 12, 13, 15]
+    # the name changes after the first page: every event is still read, and the answer says the host changed
+    pages = _page_with(env, args, lambda: _rename_host(env, 'esx-renamed.example.local'))
+    assert [x['key'] for p in pages for x in p['facts']] == [10, 11, 12, 13, 15]
+    last = pages[-1]
+    assert last['nextCursor'] is None
+    assert (last['status'], last['coverage']['source'], last['count']['precision']) == ('partial', 'partial', 'lower_bound')
+    assert any('another name' in x and 'esx-01.example.local' in x for x in last['limitations'])
+    assert not any('another name' in x for x in pages[0]['limitations'])
+
+
+@pytest.mark.parametrize('change,words', [
+    (lambda e: _rename_host(e, None), 'no readable name'),
+    (lambda e: e.src.snap.hosts.__setitem__(slice(None), [h for h in e.src.snap.hosts if h['id'] != 'host-1']), 'no longer in the inventory'),
+])
+def test_a_host_that_loses_its_name_or_leaves_the_inventory_while_paging_keeps_the_first_page_question(env: Env, change: Any, words: str) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    pages = _page_with(env, args, lambda: change(env))
+    assert [x['key'] for p in pages for x in p['facts']] == [10, 11, 12, 13, 15]
+    assert (pages[-1]['status'], pages[-1]['count']['precision']) == ('partial', 'lower_bound')
+    assert any(words in x for x in pages[-1]['limitations'])
+
+
+def test_a_host_name_that_becomes_ambiguous_while_paging_keeps_the_first_page_question(env: Env) -> None:
+    args = {'window': WIN, 'host': 'esx-01', 'limit': 1}
+    pages = _page_with(env, args, lambda: env.src.snap.hosts.append({**env.src.snap.hosts[0], 'id': 'host-9', 'name': 'esx-01.other.local'}))
+    assert [x['key'] for p in pages for x in p['facts']] == [10, 11, 12, 13, 15]
+    assert any('now matches several hosts' in x for x in pages[-1]['limitations'])
+
+
+def test_a_host_that_changed_and_changed_back_is_still_named_as_changed(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    pages = [env.call('recent_vm_moves', args)]
+    _rename_host(env, 'esx-renamed.example.local')
+    pages.append(env.call('recent_vm_moves', {**args, 'cursor': pages[-1]['nextCursor']}))
+    _rename_host(env, 'esx-01.example.local')
+    while pages[-1]['nextCursor']:
+        pages.append(env.call('recent_vm_moves', {**args, 'cursor': pages[-1]['nextCursor']}))
+    assert pages[-1]['status'] == 'partial' and any('changed while the pages were read (as on an earlier page)' in x for x in pages[-1]['limitations'])
+
+
+def test_a_host_text_that_means_another_host_after_the_first_page_never_brings_that_hosts_events(env: Env) -> None:
+    args = {'window': WIN, 'host': 'esx-01', 'limit': 1}
+    clean = _page_with(env, args, lambda: None)
+    assert [x['key'] for p in clean for x in p['facts']] == [10, 11, 12, 13, 15]
+
+    def swap() -> None:
+        for h in env.src.snap.hosts:
+            if h['id'] == 'host-1':
+                h['name'] = 'retired.example.local'
+            if h['id'] == 'host-3':
+                h['name'] = 'esx-01.replacement.local'
+        for e in env.src.events_rows:
+            if e['key'] == 14:
+                e['host'] = 'esx-01.replacement.local'
+
+    pages = _page_with(env, args, swap)
+    # event 14 happened on the other host: it is not one of host-1's, and the answer says what changed
+    assert [x['key'] for p in pages for x in p['facts']] == [10, 11, 12, 13, 15]
+    last = pages[-1]
+    assert (last['status'], last['count']['precision']) == ('partial', 'lower_bound')
+    assert any('means another host' in x and 'esx-01.example.local' in x for x in last['limitations'])
+
+
+def test_a_vm_text_that_means_another_vm_after_the_first_page_keeps_the_vm_of_the_first_page(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'vm': 'web-01', 'limit': 1}
+    clean = _page_with(env, args, lambda: None)
+    assert [x['key'] for p in clean for x in p['facts']] == [10, 11]
+    assert clean[-1]['count'] == {'value': 2, 'precision': 'exact', 'unit': 'rows'}
+
+    def swap() -> None:
+        for v in env.src.snap.vms:
+            if v['id'] == 'vm-101':
+                v['name'] = 'web-01-old'
+            if v['id'] == 'vm-107':
+                v['name'] = 'web-01'
+
+    pages = _page_with(env, args, swap)
+    keys = [x['key'] for p in pages for x in p['facts']]
+    assert keys == [10, 11] and 12 not in keys
+    assert any('now refers to another VM' in x and 'vm-101' in x for x in pages[-1]['limitations'])
+    assert not any('now refers to another VM' in x for x in pages[0]['limitations'])
+
+
+def test_a_vm_name_that_is_in_vcenter_only_after_the_first_page_is_still_matched_by_name(env: Env) -> None:
+    args = {'window': WIN, 'vm': 'gone-vm', 'limit': 1}
+    pages = _page_with(env, args, lambda: env.src.snap.vms.append({**env.src.snap.vms[0], 'id': 'vm-200', 'name': 'gone-vm'}))
+    assert [x['key'] for p in pages for x in p['facts']] == [13, 14]
+    assert any('a VM with this name is in vCenter now' in x for x in pages[-1]['limitations'])
+
+
+def _take_over_the_name(env: Env) -> None:
+    """host-1 gets a new name and host-3 takes the full name host-1 had; event 14 (host-3's) now carries that name."""
+    for h in env.src.snap.hosts:
+        if h['id'] == 'host-1':
+            h['name'] = 'retired.example.local'
+        if h['id'] == 'host-3':
+            h['name'] = 'esx-01.example.local'
+    for e in env.src.events_rows:
+        if e['key'] == 14:
+            e['host'] = 'esx-01.example.local'
+
+
+def test_a_name_that_another_host_took_over_never_makes_an_event_a_confirmed_one_of_the_first_host(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    pages = _page_with(env, args, lambda: _take_over_the_name(env))
+    rows = [x for p in pages for x in p['facts']]
+    # event 10 was read before the change and is confirmed; after it the events that carry only the name cannot be
+    # attributed, event 14 (the other host's) among them, and every one of them is marked
+    assert [x['key'] for x in rows] == [10, 11, 12, 13, 14, 15]
+    assert [x['key'] for x in rows if not x.get('hostUnknown')] == [10]
+    last = pages[-1]
+    assert last['count'] == {'value': 1, 'precision': 'lower_bound', 'unit': 'rows'}
+    assert last['status'] == 'partial' and any('used by another host' in x for x in last['limitations'])
+
+
+def test_events_that_carry_the_host_id_are_judged_by_it_whatever_name_a_host_has_now(env: Env) -> None:
+    ids = {'esx-01.example.local': 'host-1', 'esx-02.example.local': 'host-2', 'esx-03.example.local': 'host-3'}
+    for e in env.src.events_rows:
+        e['hostId'], e['sourceHostId'] = ids.get(e['host']), ids.get(e['sourceHost'])
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    pages = _page_with(env, args, lambda: _take_over_the_name(env))
+    rows = [x for p in pages for x in p['facts']]
+    # event 14 is host-3's by id, so it is no event of host-1 even though it now carries host-1's old name; 13 names no host
+    assert [x['key'] for x in rows] == [10, 11, 12, 13, 15]
+    assert [x['key'] for x in rows if x.get('hostUnknown')] == [13]
+    assert pages[-1]['count'] == {'value': 4, 'precision': 'lower_bound', 'unit': 'rows'}
+    # a rename of the same host, with ids, is read through as before
+    env2 = Env()
+    for e in env2.src.events_rows:
+        e['hostId'], e['sourceHostId'] = ids.get(e['host']), ids.get(e['sourceHost'])
+    renamed = _page_with(env2, args, lambda: _rename_host(env2, 'esx-renamed.example.local'))
+    assert [x['key'] for p in renamed for x in p['facts']] == [10, 11, 12, 13, 15]
+
+
+def test_a_name_another_host_gave_up_again_still_leaves_the_events_of_that_time_unattributed(env: Env) -> None:
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    p1 = env.call('recent_vm_moves', args)
+    _take_over_the_name(env)
+    p2 = env.call('recent_vm_moves', {**args, 'cursor': p1['nextCursor']})
+    assert any('is, or was while the pages were read, used by another host' in x for x in p2['limitations'])
+    # host-3 gives the name up: the events of the time it held it are still not known to be host-1's
+    for h in env.src.snap.hosts:
+        if h['id'] == 'host-3':
+            h['name'] = 'esx-03.example.local'
+    pages = [p1, p2]
+    while pages[-1]['nextCursor']:
+        pages.append(env.call('recent_vm_moves', {**args, 'cursor': pages[-1]['nextCursor']}))
+    rows = [x for p in pages for x in p['facts']]
+    assert [x['key'] for x in rows] == [10, 11, 12, 13, 14, 15]
+    assert [x['key'] for x in rows if not x.get('hostUnknown')] == [10]
+    assert pages[-1]['count'] == {'value': 1, 'precision': 'lower_bound', 'unit': 'rows'}
+    assert pages[-1]['status'] == 'partial'
+    # a clean same-id rename (nobody takes the name) keeps its result
+    clean = _page_with(env.__class__(), args, lambda: None)
+    assert [x['key'] for p in clean for x in p['facts']] == [10, 11, 12, 13, 15]
+
+
+def _set_names(env: Env, **names: str) -> None:
+    for h in env.src.snap.hosts:
+        if h['id'] in names:
+            h['name'] = names[h['id']]
+
+
+def _run_script(env: Env, steps: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Pages of recent_vm_moves of host-1, one event a page; steps[i] renames hosts before page i + 2."""
+    for e in env.src.events_rows:
+        if e['key'] == 14:
+            e['host'] = 'esx-second.example.local'
+    args = {'window': WIN, 'host': 'host-1', 'limit': 1}
+    pages = [env.call('recent_vm_moves', args)]
+    i = 0
+    while pages[-1]['nextCursor']:
+        if i < len(steps):
+            _set_names(env, **steps[i])
+        i += 1
+        pages.append(env.call('recent_vm_moves', {**args, 'cursor': pages[-1]['nextCursor']}))
+    return pages
+
+
+def _outcome(pages: list[dict[str, Any]]) -> tuple[Any, Any, Any]:
+    rows = [x for p in pages for x in p['facts']]
+    return ([x['key'] for x in rows], [x['key'] for x in rows if x.get('hostUnknown')],
+            (pages[-1]['status'], pages[-1]['count']))
+
+
+def test_a_name_seen_in_use_by_another_host_stays_known_when_the_host_leaves_it_and_takes_it_again() -> None:
+    second = 'esx-second.example.local'
+    # the host takes the second name while host-3 uses it too (page 2 sees it); then host-3 leaves, and the host goes
+    # through a third name and back to the second one before event 14 (which carries only the second name) is read
+    wander = _run_script(Env(), [{'host-1': second, 'host-3': second}, {'host-3': 'esx-03.example.local', 'host-1': 'esx-third.example.local'},
+                                 {'host-1': second}])
+    # control: the host keeps the second name all the time and host-3 leaves it after page 2
+    steady = _run_script(Env(), [{'host-1': second, 'host-3': second}, {'host-3': 'esx-03.example.local'}])
+    assert 14 in _outcome(wander)[1] and 14 in _outcome(steady)[1]
+    assert _outcome(wander)[2] == _outcome(steady)[2] and _outcome(wander)[2][1]['precision'] == 'lower_bound'
+
+
+def test_past_four_seen_names_every_hit_by_name_alone_stays_unattributed() -> None:
+    e = Env()
+    for k in (21, 22, 23):
+        e.src.events_rows.append(ev(f'2026-01-09T{k - 14:02d}:00:00.000Z', 'VmPoweredOnEvent', 'app', 'vm-102', 'esx-01.example.local', 'prod-a', k))
+    # a different name is in use by host-3 before each of five pages: the fifth seen name is more than the cursor keeps
+    steps = [{'host-1': f'esx-n{i}.example.local', 'host-3': f'esx-n{i}.example.local'} for i in range(5)]
+    # the last user of a name gives it up before the final pages: what was seen stays seen
+    steps.append({'host-3': 'esx-03.example.local'})
+    pages = _run_script(e, steps)
+    rows = [x for p in pages for x in p['facts']]
+    assert [x['key'] for x in rows] == [10, 11, 12, 13, 21, 22, 23, 15]
+    # the rows read after the fifth name was seen are all unattributed, and the first-page name matches them by name only
+    assert all(x.get('hostUnknown') for x in pages[-1]['facts']) and pages[-1]['status'] == 'partial'
+    assert pages[-1]['count']['precision'] == 'lower_bound'

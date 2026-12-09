@@ -43,7 +43,8 @@ def test_a_migration_event_becomes_fixed_fields_without_message_text() -> None:
         datacenter=vim.event.DatacenterEventArgument(name='dc-1', datacenter=vim.Datacenter('datacenter-1')))
     r = event_row(e)
     assert r == {'type': 'DrsVmMigratedEvent', 'time': '2026-01-09T02:00:00.123Z', 'key': 11, 'chainId': 10, 'vmId': 'vm-101',
-                 'vmName': 'web-01', 'host': 'esx-02.example.local', 'sourceHost': 'esx-01.example.local', 'cluster': 'prod-a',
+                 'vmName': 'web-01', 'host': 'esx-02.example.local', 'hostId': 'host-2', 'sourceHost': 'esx-01.example.local',
+                 'sourceHostId': 'host-1', 'cluster': 'prod-a',
                  'sourceCluster': None, 'datacenter': 'dc-1', 'user': 'EXAMPLE\\operator'}
     assert 'password' not in str(r)
 

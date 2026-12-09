@@ -13,21 +13,24 @@
 | `vm_state` | 一台 VM 的電源、連線與健康狀態、VMware Tools、guest 名稱與位址、CPU 與記憶體大小及使用量、開機時間、所在主機與叢集 | `vm` |
 | `vm_location` | 一台 VM 現在所在的主機、叢集與 datastore | `vm` |
 | `host_state` | 一台 ESXi 主機的連線、電源、維護與健康狀態、硬體、CPU 與記憶體使用量、開機時間與 VM 數 | `host` |
+| `host_vms` | 一台 ESXi 主機現在上面的 VM：名稱、電源狀態、guest 名稱、位址、CPU 與記憶體大小；範本不列入 | `host`、`powerState`、`limit`、`cursor` |
 | `cluster_summary` | 一個或全部叢集的 DRS 與 HA 設定、主機狀態、VM 數、CPU 與記憶體總量及使用量 | `cluster` |
 | `datastore_usage` | 容量、可用空間、已用與已配置百分比，最滿的排前面 | `datastore`、`cluster`、`limit`、`cursor` |
-| `recent_vm_moves` | 時間窗內的遷移（手動、DRS、relocate）、HA 重啟、開機、註冊、建立、移除與改名，舊的在前 | `window`、`vm`、`cluster`、`limit`、`cursor` |
+| `recent_vm_moves` | 時間窗內的遷移（手動、DRS、relocate）、HA 重啟、開機、註冊、建立、移除與改名，舊的在前 | `window`、`vm`、`cluster`、`host`、`limit`、`cursor` |
 | `recent_tasks` | 時間窗內排入的 vCenter 工作，舊的在前：做了什麼、對哪個物件、誰做的、狀態與錯誤 | `window`、`vm`、`host`、`state`、`limit`、`cursor` |
 
 <a id="now-and-history"></a>
 ## 現況與歷史
 
-- 前六個 tool 一次讀完目前的清冊（在 container view 上用一個 property collector 分頁讀取）。vCenter 沒回的屬性為 `null`，結果為 `partial` 並寫明原因。
+- 前七個 tool 一次讀完目前的清冊（在 container view 上用一個 property collector 分頁讀取）。vCenter 沒回的屬性為 `null`，結果為 `partial` 並寫明原因。
 - `recent_vm_moves` 與 `recent_tasks` 用 vCenter 的歷史 collector 讀取時間窗 `[start, end)`，依 vCenter 保存的順序，舊的在前列出。collector 每批最多讀 `events.maxRead` 筆，每批都從最後讀到的那一筆之後開始（同一毫秒的多筆也一樣）。一次呼叫會一批接一批讀下去，遇到整批都沒有呼叫端可看的紀錄也照樣往後讀，直到這一頁湊滿 `limit` 筆、越過時間窗結尾、vCenter 沒有更多，或這次呼叫的時間快用完。這時 `nextCursor` 從最後讀到的那一筆之後接著讀，所以一路翻頁會拿到時間窗內的每一筆，各一次，不論有多少筆。要找最近一筆，請一路跟著 `nextCursor` 讀到最後一頁，或改問較短的時間窗。
 - 游標保存第一頁的時間窗，所以相對時間窗（`{"last": "24h"}`）翻頁時不會移動。游標裡的讀取位置經過加密，因為最後讀到的那一筆可能是呼叫端看不到的；結果的文字只會提到已交付的紀錄。
 - 因為這次呼叫的時間快用完而結束的頁（包括某一批沒有及時回應）為 `partial`（`truncated.byTime`），會保留之前讀到的紀錄並給 `nextCursor`。連續三次呼叫都一筆沒讀到，翻頁就結束、不再給游標，結果會寫出時間窗裡可能沒讀到的區段。翻頁期間 vCenter 刪掉了舊紀錄（包括全部清空）時，之後每一頁直到最後一頁都是 `partial`，並寫出可能缺漏的區段。
 - 翻頁會讀到已讀位置之後的紀錄。vCenter 之後才補進、時間卻比已讀位置早的紀錄，正在進行的翻頁不會讀到。
 - vCenter 只在保留期限內保留事件與工作。時間窗開始得比 vCenter 還留著的最舊一筆早，或 vCenter 一筆紀錄都沒有時，結果為 `partial`。看得到所有叢集的呼叫端（`"*"`）也會拿到最舊一筆的時間（`time.dataRange.first`）；其他呼叫端拿到 `null`，文字也不寫時間，因為那一筆可能是他們看不到的。
 - `recent_vm_moves` 的每筆事件都有 `role`：`landing`（VM 現在在 `host` 上）、`created`（VM 在那裡產生）或 `identity`（被移除或改名）。已經不存在的 VM 也可以用它當時的名稱查。
+- `host_vms` 列出一台主機現在上面的 VM，依名稱排序。範本不列入，結果會寫明有幾個。vCenter 沒回的資料不當成「不在這台主機」或「不是這一類」：vCenter 沒回範本旗標或電源狀態（或回的不是已定義的狀態）的 VM 不列入，沒回所在主機的 VM 可能就在這台主機上。結果為 `partial`，數量是下限，文字寫明受影響的 VM 數。只能看部分叢集的呼叫端改得到一則固定說明，不論 vCenter 對叢集外的 VM 回了什麼，內容都相同。
+- `recent_vm_moves` 帶 `host` 時，保留以 `host` 或 `sourceHost` 指名這台主機的事件。沒有指名主機的事件，或沒有指名 `sourceHost` 的遷移，可能與這台主機有關；會保留並標 `hostUnknown: true`。計數是已確認與這台主機有關的事件數；讀到任何標記事件時為下限，文字寫明有幾筆，之後每一頁都持續說明。事件只以名稱指名主機，所以 vCenter 沒回名稱的主機會得到 `failed`，而不是一份沒篩選的歷史。已經不在 vCenter 的主機可以用它原來的名稱查；不在清冊裡的 id 或位址為 `not_found`。主機與 VM 以第一頁為準（以 id，事件則以名稱）：翻頁期間主機改名、失去名稱或離開清冊時，之後的頁面繼續用它在第一頁的名稱與同一台主機目前的名稱比對，結果為 `partial`、計數為下限，並寫明變了什麼；查詢文字之後改指另一台主機或 VM 時不會改用它，結果也會說明。事件在 vCenter 有提供時帶主機 id（`hostId`、`sourceHostId`），以 id 為準；只以名稱指名主機、而該名稱現在被清冊中另一台主機使用的事件無法歸屬，標 `hostUnknown: true`；翻頁期間曾看到被另一台主機使用的名稱，在其餘翻頁中一律如此，即使那台主機之後放棄該名稱或所問主機自己改了名稱；超過四個這樣的名稱後，只靠名稱命中的事件一律無法歸屬。
 - 比 vCenter 保留期限更早的位置，請用清冊歷史（例如 `inventory-sql` 的 `location_history`）。
 
 <a id="scope"></a>

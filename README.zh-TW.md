@@ -13,7 +13,7 @@
 |---|---|---|
 | `inventory-sql` | 資產清冊的 PostgreSQL view | `resolve_asset`、`list_assets`、`count_assets`、`asset_relations`、`location_history`、`host_vm_history` |
 | `prometheus-metrics` | Prometheus HTTP API | `metric_stats`、`metric_rank`、`target_list` |
-| `vmware-vcenter` | VMware vCenter（vSphere API） | `resolve_vm`、`vm_state`、`vm_location`、`host_state`、`cluster_summary`、`datastore_usage`、`recent_vm_moves`、`recent_tasks` |
+| `vmware-vcenter` | VMware vCenter（vSphere API） | `resolve_vm`、`vm_state`、`vm_location`、`host_state`、`host_vms`、`cluster_summary`、`datastore_usage`、`recent_vm_moves`、`recent_tasks` |
 | `nutanix-prism` | Nutanix Prism Element（v2 REST API） | `cluster_summary`、`host_state`、`vm_state`、`alerts`、`recent_tasks` |
 | `hpe-ilo` | HPE iLO（Redfish） | `iml_events`、`roster_events`、`server_health`、`power_state`、`hardware_inventory` |
 
