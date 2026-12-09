@@ -3,7 +3,7 @@
 # uv installs the locked dependencies (uv.lock) and the two packages into a virtual environment; only that environment
 # goes into the final image. Base images are pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
 # A private CA for vCenter is given as vcenter.caFile (mount the PEM file); certificate checks stay on.
-FROM python:3.16.0a2-slim@sha256:62de2628c6fb67671f1c6753e2227b2d65f0eef87bb59f14e09257acd44390c6 AS build
+FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -20,7 +20,7 @@ COPY shared-py/src shared-py/src
 COPY servers/vmware-vcenter/src servers/vmware-vcenter/src
 RUN uv sync --frozen --no-dev --package ops-mcp-vmware-vcenter --no-editable
 
-FROM python:3.16.0a2-slim@sha256:62de2628c6fb67671f1c6753e2227b2d65f0eef87bb59f14e09257acd44390c6
+FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="ops-mcp-vmware-vcenter" \
       org.opencontainers.image.description="ops-mcp vmware-vcenter: read-only MCP server" \
