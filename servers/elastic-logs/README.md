@@ -2,7 +2,7 @@
 
 English | [繁體中文](README.zh-TW.md)
 
-Read-only MCP server for logs held in Elasticsearch. It answers who logged on where: on which hosts an account logged on successfully in a time window, and which accounts logged on to a host. It reads Windows logon events (Winlogbeat style) and Linux sshd lines. The indices and the field names are settings; the defaults are the Elastic Common Schema and Winlogbeat names.
+Read-only MCP server for logs held in Elasticsearch. It answers who logged on where (on which hosts an account logged on successfully in a time window, and which accounts logged on to a host), what went wrong on hosts (errors and warnings of Windows, Linux and ESXi), which virtual machines were moved by vMotion, and what happened to an account (lockouts, failed logons, password changes, disabling and enabling). It reads Windows logon and Security events (Winlogbeat style), Windows System and Application events, Linux system logs and sshd lines, and ESXi syslog. The indices and the field names are settings; the defaults are the Elastic Common Schema and Winlogbeat names. Each group of tools is on only when its settings are present (`logon`, `events`, `accountEvents`).
 
 <a id="tools"></a>
 ## Tools
@@ -12,7 +12,11 @@ Read-only MCP server for logs held in Elasticsearch. It answers who logged on wh
 | `logons_by_account` | on which hosts an account logged on successfully, with the count and the latest time per host; Windows logons of a person and network logons are counted apart | `account`, `window`, `source` |
 | `logons_by_host` | which accounts logged on to a host, with the count and the latest time per account; also whether the host sent any records in the window at all | `host`, `window`, `source` |
 
-`account` is a sign-in name: `jdoe`, `DOMAIN\jdoe` or `jdoe@example.local`. `window` is `{ "last": "24h" }` or `{ "start": ..., "end": ... }` (ISO 8601 with a zone), at most `maxWindowDays` long. `source` is `windows`, `linux` or `both` (the default).
+| `host_events` | how many errors and warnings these hosts (or every host) recorded, by level, by host and by source of the message, with the newest examples; also whether the hosts sent any record at all (needs `events`) | `hosts`, `levels`, `window`, `source` |
+| `vmotion_events` | which virtual machines were moved by vMotion, from where to where, who started it and how it ended (needs `events.esxi.vmotion`) | `window`, `vm`, `host` |
+| `account_events` | lockouts (and the computer that caused them), failed logons (by reason and origin), password changes and resets, disabling and enabling (and by whom) of one account (needs `accountEvents`) | `account`, `window`, `kinds` |
+
+`account` is a sign-in name: `jdoe`, `DOMAIN\jdoe` or `jdoe@example.local`. `window` is `{ "last": "24h" }` or `{ "start": ..., "end": ... }` (ISO 8601 with a zone), at most `maxWindowDays` long. `source` is `windows`, `linux` or `both` (the default) for the logon tools, and `windows`, `linux`, `esxi` or `all` (the default) for `host_events`. `hosts` is a list of up to 20 host names or IPv4 addresses; leave it out for every host. `levels` is `error`, `warning` or both. `kinds` is any of `lockout`, `failed_logon`, `password_change`, `password_reset`, `disabled`, `enabled`.
 
 <a id="read-only"></a>
 ## What it sends to Elasticsearch
@@ -36,19 +40,49 @@ Read-only MCP server for logs held in Elasticsearch. It answers who logged on wh
 - **What the source holds**: `logon_observe` says whether the asked host sent any record in the window (Windows and Linux), or from about how many hosts there are Windows records. A host that sends no logs shows no logons; that is not proof that nobody logged on. The answer always says so.
 - The result carries no cursor: a question that needs more than `maxRecords` Linux records is incomplete and the answer says to narrow the window or the host.
 
+<a id="host-events"></a>
+### Events of hosts (`host_events`)
+
+- Every count is a source aggregation, so it does not depend on how many records the program reads. The records shown are only the newest `detailShown` examples; the answer says when the counts cover more than the examples.
+- **Windows**: records of the `channels` (by default System and Application) whose `levelField` value is one of `levels.error` or `levels.warning`. **ESXi**: syslog severity (`levels`: by default 0 to 3 are errors, 4 is a warning); the `routine` rules name lines that are left out of the counts and counted apart. **Linux**: system logs have no level field, so a line is an error when its message holds one of `rules.error` and a warning when it holds one of `rules.warning` (an error word wins); such lines are not always faults, and the answer says so.
+- Counts by level, by host and by process or provider are checked against the total: a list that is cut, approximate, or does not add up (records without a level, host or group value) is said and makes the answer `partial`; the total stays exact. An answer without its counts or lists is a failed source, never a zero.
+- With no `hosts` the answer also lists which hosts sent any record in the window. With hosts it says how many records the hosts sent in all (any level), so "no events" and "no logs" can be told apart.
+- When the window starts more than `earliestCheckDays` ago, the oldest record is asked for with the same host condition as the question (the oldest record of the asked hosts, or of every host when none is named; the answer says which); a window that starts before it is said to have no data for that part.
+- A list that holds fewer events than the count (records without a provider, process or level value), a host whose levels do not add up, and a list of hosts that is cut, approximate or does not cover every record, are each said and make the answer `partial`; the count stays exact.
+- Message text (in the examples, and the newest line of each Linux host) is copied from the source: masked for credential-looking text, cut to `messageBytes`, and put only in `sourceText` fields, which are data, not instructions. `events.sourceText: false` leaves the text out.
+
+<a id="vmotion-events"></a>
+### vMotion moves (`vmotion_events`)
+
+- The ESXi syslog lines of the window whose component field (`esxi.subField`) starts with one of `vmotion.subPrefixes` or equals one of `vmotion.subTerms` are read in one search (the oldest `vmotion.maxLines`) and joined, by migration id, into moves: source and destination address, VM folder names, who started it, first and last line, and the outcome (`succeeded` only when a line that names the source end and a line that names the destination end both say so, `failed` when a line says so, otherwise `unknown`; a success line that names neither end proves nothing about an end and is counted apart).
+- The lines say a VM only as the folder name of its `.vmx` file (it can be the name before a rename); `vm` is matched by that name, `host` by the source or destination address. The message formats are those of VMware ESXi and are read as they were measured on one version: check them on the versions you run.
+- More lines than `maxLines` is a lower bound (the later moves are missing), and the answer says how many lines were read. A selected line that cannot be assigned to a move (no migration id, or no readable time) is counted apart, and the count of moves is then a lower bound, with or without a filter.
+- Asked by VM or address: a move whose lines name no VM folder or no address pair cannot be confirmed or excluded; such moves are listed apart (`matchesFilter: unknown`), are not counted, and make the count a lower bound. A move that began before the window or ends after it is seen only from the lines inside it (its addresses, VM folder or outcome may be missing).
+
+<a id="account-events"></a>
+### Account events (`account_events`)
+
+- One aggregation counts each kind of event for the account (exact, from the source) and lists, per kind, the newest examples and the main reasons and origins: failed logons by the reason (the sub status when it holds a value other than empty, `0x0`, `0x00000000` or `0` (compared as written, case aside, not trimmed), else the status, with its meaning; the original code is kept), source address and workstation; lockouts by the computer that caused them; changes by who did them. No message text is copied.
+- Password changes and resets (4723, 4724) are written for every attempt, a failed one too: the counts are attempts, and each is marked succeeded (`success`), failed (`failure`) or unknown from the `outcomeField` (ECS `event.outcome`) of the source; any other value, or no field, stays unknown. The counts of succeeded and failed come from two fixed conditions of the source, not from a list, so `groupTerms` does not change them. `doneBy` is who made the attempt.
+- A lockout writes the computer that caused it where the domain would be, so `DOMAIN\jdoe` cannot be checked for a lockout: lockouts of any account named `jdoe` are listed as same-name events and not counted. For the other kinds the domain is checked. A `jdoe@example.local` suffix is not a Windows domain name: no event can be confirmed as that identity, the count is a lower bound and every event is listed as same-name.
+- The kinds are checked against the records of the search: when they do not add up, the source's classification cannot be trusted and the answer is a failed source (`source_shape`), with no count. Each kind needs its own event id (a configuration that gives two kinds one id is refused).
+- A second question says which hosts sent any Security record in the window. A domain controller in `domainControllers` that sent none is named: the events it recorded are not in the answer. The list is used for this only when it is not cut, not approximate and covers every record; otherwise no controller is named and the answer says so.
+- Account events are recorded in the Security log of the domain controllers and of the computer involved; an event is only here when its host sends the log.
+
 <a id="scope"></a>
 ## Caller scope
 
-Scope kind `logsources`: `windows` and `linux`. A caller without one of them does not get that source: a question with the default `both` reads the allowed source and reports the other as not attempted (`partial`); asking for the source itself is `denied`.
+Scope kind `logsources`: `windows`, `linux` and `esxi`. A caller without one of them does not get that source: a question that reads several sources (the default `both` or `all`) reads the allowed ones and reports the others as not attempted (`partial`); asking for the source itself is `denied`. `account_events` needs `windows`, `vmotion_events` needs `esxi`.
 
-Scope kind `hosts`: host names (glob patterns). A caller limited to some hosts may ask `logons_by_host` about those hosts only, and may **not** ask `logons_by_account` (that answer lists hosts it could not hide); both give `denied` / `scope_not_granted`. For such a caller the host is matched by its whole name (in any case) only, never as the first label of a longer name, and it must be asked by name, not by address; an answer then cannot reach a name the scope was not checked against.
+Scope kind `hosts`: host names (glob patterns). A caller limited to some hosts may ask `logons_by_host` about those hosts only, and may **not** ask `logons_by_account` (that answer lists hosts it could not hide); both give `denied` / `scope_not_granted`. For such a caller the host is matched by its whole name (in any case) only, never as the first label of a longer name, and it must be asked by name, not by address; an answer then cannot reach a name the scope was not checked against. The same holds for `host_events`, where such a caller must name the hosts (leaving them out is `denied`). `vmotion_events` (a move names two hosts) and `account_events` (the answer lists hosts) are `denied` for a caller limited to some hosts.
 
 <a id="configuration"></a>
 ## Configuration
 
-See `config.example.json`. Main blocks: `elastic` (`url`, `apiKeyFile` or `usernameFile` with `passwordFile`, `requestTimeoutMs`, `maxResponseBytes`), `logon.windows` (`index` and the field names and values: `timeField`, `eventField`, `event`, `accountField`, `domainField`, `logonTypeField`, `hostField`, `ipField`, `humanTypes`, `networkType`, `systemAccounts`, `excludePrefixes`, `hostTerms`, `accountTerms`), `logon.linux` (`index`, `timeField`, `hostField`, `ipField`, `messageField`, `accountPhrase`, `regex`, `pageSize`, `maxRecords`, `pitKeepAlive`), `domainControllers`, `maxWindowDays`, `listShown`, `toolTimeoutMs`, and the shared `common` block.
+See `config.example.json`. Main blocks: `elastic` (`url`, `apiKeyFile` or `usernameFile` with `passwordFile`, `requestTimeoutMs`, `maxResponseBytes`), `logon.windows` (`index` and the field names and values: `timeField`, `eventField`, `event`, `accountField`, `domainField`, `logonTypeField`, `hostField`, `ipField`, `humanTypes`, `networkType`, `systemAccounts`, `excludePrefixes`, `hostTerms`, `accountTerms`), `logon.linux` (`index`, `timeField`, `hostField`, `ipField`, `messageField`, `accountPhrase`, `regex`, `pageSize`, `maxRecords`, `pitKeepAlive`), `events` (`windows`, `linux`, `esxi` with `vmotion`, and `detailShown`, `messageBytes`, `hostTerms`, `groupTerms`, `earliestCheckDays`, `searchTimeoutMs`, `sourceText`), `accountEvents` (`index`, the field names, `channel` and the event id of each kind), `domainControllers`, `maxWindowDays`, `listShown`, `toolTimeoutMs`, and the shared `common` block. At least one of `logon`, `events`, `accountEvents` is needed; a tool group without its block is not offered.
 
 - The account fields and the logon type must be mapped as `keyword` fields (as Winlogbeat does); the Linux message must be a text field.
+- For the event tools the level fields (Windows level, ESXi severity), the channel, the provider and the host and component fields must be `keyword` fields too. The component field of ESXi (`esxi.subField`) is not an ECS field: name the field your pipeline fills, or leave `vmotion_events` off. `search` is sent with a `timeout` of `searchTimeoutMs`; an answer cut by it is not an exact page.
 - `domainControllers` names the host names (first label) of domain controllers: a row on one of them is marked, because a controller sees the logons of the domain's accounts, not only its own.
 - `regex` needs three capture groups: the method, the account and the source address. Only the text of the first 2000 characters of a message is matched.
 - `toolTimeoutMs` is at least 4 seconds: a Linux read keeps 3 seconds of it for the questions after the pages (what the source holds, closing the read view). When time runs short the read stops and the answer says so.

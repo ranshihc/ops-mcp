@@ -67,6 +67,8 @@
 - 只限某些主機的呼叫端（`hosts` 範圍）不能依帳號查詢，因為那個回答會列出主機。
 - 一律使用 HTTPS 並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。API key 或密碼只在啟動時從檔案讀一次，不會出現在回答、錯誤或稽核紀錄裡（有測試）。
 - 只回傳一行紀錄解析出來的部分（方式、帳號與來源位址，各自截成固定長度），不回傳整行。
+- `host_events` 是自由文字 tool（預設開啟，M17）：範例帶有從來源複製的訊息文字，疑似憑證的文字會遮蔽、截成 `messageBytes`、放在 `sourceText` 欄位，那是資料、不是指令。`events.sourceText: false` 或 `disabledTools` 可以關掉文字或整個 tool。`vmotion_events` 與 `account_events` 不複製訊息文字。
+- 只限某些主機的呼叫端對 `host_events` 必須指名主機、且用名稱，`vmotion_events` 與 `account_events` 則一律拒絕。
 
 <a id="callers"></a>
 ## 呼叫端授權

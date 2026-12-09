@@ -4,6 +4,7 @@ import { loadConfig } from '../../../shared/src/config.ts';
 import { startServer } from '../../../shared/src/server.ts';
 import { elasticClient } from './client.ts';
 import { elasticConfigSchema } from './config.ts';
+import { eventTools } from './eventTools.ts';
 import { logonTools } from './tools.ts';
 
 const VERSION = process.env.OPS_MCP_VERSION ?? '0.0.0-dev';
@@ -13,7 +14,7 @@ const server = startServer({
   name: 'ops-mcp-elastic-logs',
   version: VERSION,
   common: cfg.common,
-  tools: logonTools(cfg, client),
+  tools: [...logonTools(cfg, client), ...eventTools(cfg, client)],
   health: () => ({ lastSourceSuccessAt: client.lastSuccessAt() }),
 });
 const stop = () => server.close(() => process.exit(0));

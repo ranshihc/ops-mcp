@@ -53,6 +53,8 @@ function values(doc: Doc, path: string): unknown[] {
 
 function matches(doc: Doc, q: any): boolean {
   const [kind, spec] = Object.entries(q)[0] as [string, any];
+  if (kind === 'match_all') return true;
+  if (kind === 'exists') return values(doc, spec.field).length > 0;
   if (kind === 'bool') {
     const f = (spec.filter ?? []).concat(spec.must ?? []);
     if (!f.every((x: any) => matches(doc, x))) return false;
@@ -79,6 +81,8 @@ function matches(doc: Doc, q: any): boolean {
       const re = new RegExp('^' + String(arg).split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
       return vs.some((v) => re.test(String(v)));
     }
+    // an analyzed text field: a word of the query is a word of the text (any case)
+    case 'match': return vs.some((v) => String(v).toLowerCase().split(/[^a-z0-9]+/).includes(String(arg).toLowerCase()));
     case 'match_phrase': return vs.some((v) => String(v).toLowerCase().includes(String(arg).toLowerCase()));
     default: throw new Error('fake ES: unsupported query ' + kind);
   }
@@ -91,6 +95,12 @@ function runAggs(docs: Doc[], aggs: Record<string, any>, opts: FakeEs['opts']): 
     if (a.filter) {
       const d = docs.filter((x) => matches(x, a.filter));
       out[name] = { doc_count: d.length, ...runAggs(d, sub, opts) };
+    } else if (a.top_hits) {
+      const t = a.top_hits;
+      const field = Object.keys(t.sort[0])[0] as string;
+      const dir = t.sort[0][field].order === 'asc' ? 1 : -1;
+      const picked = [...docs].sort((p, q) => dir * (num(get(p, field)) - num(get(q, field)))).slice(0, t.size);
+      out[name] = { hits: { total: { value: docs.length, relation: 'eq' }, hits: picked.map((d) => ({ _index: String(d._index ?? 'logs-1'), _id: String(d._id ?? docs.indexOf(d)), _source: Object.fromEntries(Object.entries(d).filter(([k]) => !t._source || t._source.includes(k))) })) } };
     } else if (a.max) {
       const ms = docs.flatMap((x) => values(x, a.max.field)).map(num).filter(Number.isFinite);
       out[name] = ms.length ? { value: Math.max(...ms), value_as_string: new Date(Math.max(...ms)).toISOString() } : { value: null };
@@ -231,5 +241,36 @@ export function sshDoc(o: { time: string; host: string; account: string; from?: 
     _index: 'filebeat-1', '@timestamp': o.time, 'host.name': o.host,
     message: o.message ?? `Dec  1 10:00:00 ${o.host} sshd[100]: Accepted ${o.method ?? 'publickey'} for ${o.account} from ${o.from ?? '192.0.2.10'} port 50000 ssh2`,
     ...(o.id ? { _id: o.id } : {}),
+  };
+}
+
+/** one Windows System or Application event record */
+export function eventDoc(o: { time: string; host: string; level?: string; provider?: string; id?: string; channel?: string; message?: string; _id?: string }): Doc {
+  return {
+    _index: 'winlogbeat-1', '@timestamp': o.time, 'host.name': o.host, 'log.level': o.level ?? 'error', 'winlog.channel': o.channel ?? 'System',
+    'winlog.provider_name': o.provider ?? 'Disk', 'event.code': o.id ?? '7', message: o.message ?? 'The device has a bad block.', ...(o._id ? { _id: o._id } : {}),
+  };
+}
+
+/** one Linux system log line (no level field) */
+export function syslogDoc(o: { time: string; host: string; message: string; file?: string }): Doc {
+  return { _index: 'syslog-1', '@timestamp': o.time, 'host.name': o.host, 'log.file.path': o.file ?? '/var/log/messages', message: o.message };
+}
+
+/** one ESXi syslog line */
+export function esxiDoc(o: { time: string; host: string; severity?: number; process?: string; sub?: string; message: string }): Doc {
+  return {
+    _index: 'esxi-1', '@timestamp': o.time, 'host.name': o.host, 'log.syslog.severity.code': o.severity ?? 3, 'process.name': o.process ?? 'vmkernel',
+    ...(o.sub ? { 'esxi.sub': o.sub } : {}), message: o.message,
+  };
+}
+
+/** one Windows Security record about an account */
+export function secDoc(o: { time: string; host: string; code: string; target: string; domain?: string; subject?: string; status?: string; main?: string; outcome?: string; ip?: string; workstation?: string; channel?: string }): Doc {
+  return {
+    _index: 'winlogbeat-1', '@timestamp': o.time, 'host.name': o.host, 'winlog.channel': o.channel ?? 'Security', 'event.code': o.code,
+    'winlog.event_data.TargetUserName': o.target, 'winlog.event_data.TargetDomainName': o.domain ?? 'EXAMPLE',
+    ...(o.subject ? { 'winlog.event_data.SubjectUserName': o.subject } : {}), ...(o.status ? { 'winlog.event_data.SubStatus': o.status } : {}), ...(o.main ? { 'winlog.event_data.Status': o.main } : {}), ...(o.outcome ? { 'event.outcome': o.outcome } : {}),
+    ...(o.ip ? { 'winlog.event_data.IpAddress': o.ip } : {}), ...(o.workstation ? { 'winlog.event_data.WorkstationName': o.workstation } : {}),
   };
 }

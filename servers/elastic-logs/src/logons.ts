@@ -97,15 +97,15 @@ const shortName = (h: string): string => h.trim().toLowerCase().split('.')[0] as
 
 // ---------------------------------------------------------------- requests
 
-type Query = Record<string, unknown>;
+export type Query = Record<string, unknown>;
 
-const range = (field: string, w: LogonAsk['window']): Query => ({ range: { [field]: { gte: w.start, lt: w.end } } });
+export const range = (field: string, w: LogonAsk['window']): Query => ({ range: { [field]: { gte: w.start, lt: w.end } } });
 
 /**
  * A host name matches itself in any case and, unless exact, as the first label of a longer name; an address matches the
  * address field. A caller limited to some hosts is always exact (see LogonAsk.exactHost).
  */
-function hostQuery(host: string, field: string, ipField: string, exact: boolean): Query {
+export function hostQuery(host: string, field: string, ipField: string, exact: boolean): Query {
   if (IPV4.test(host)) return { term: { [ipField]: host } };
   // case_insensitive (Elasticsearch 7.10 and later): a name recorded in any mix of cases is the same host
   const name: Query = { term: { [field]: { value: host, case_insensitive: true } } };
@@ -121,7 +121,7 @@ function hostMatches(ask: LogonAsk, host: string): boolean {
 }
 
 /** the value in each of its forms, each matched without regard to ASCII case */
-function ciTerms(field: string, value: string): Query {
+export function ciTerms(field: string, value: string): Query {
   return { bool: { should: variants(value).map((v) => ({ term: { [field]: { value: v, case_insensitive: true } } })), minimum_should_match: 1 } };
 }
 
@@ -231,10 +231,10 @@ export { failedPart };
 
 // ---------------------------------------------------------------- Windows
 
-const buckets = (a: any): any[] => (Array.isArray(a?.buckets) ? a.buckets : []);
-const others = (a: any): number => Number(a?.sum_other_doc_count) || 0;
-const errBound = (a: any): number => Number(a?.doc_count_error_upper_bound) || 0;
-function maxTime(a: any): string | null {
+export const buckets = (a: any): any[] => (Array.isArray(a?.buckets) ? a.buckets : []);
+export const others = (a: any): number => Number(a?.sum_other_doc_count) || 0;
+export const errBound = (a: any): number => Number(a?.doc_count_error_upper_bound) || 0;
+export function maxTime(a: any): string | null {
   const v = a?.last;
   if (!v) return null;
   if (typeof v.value_as_string === 'string') return v.value_as_string;

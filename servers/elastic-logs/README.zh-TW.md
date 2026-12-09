@@ -2,7 +2,7 @@
 
 [English](README.md) | 繁體中文
 
-唯讀的 MCP server，查 Elasticsearch 裡的日誌，回答「誰在哪裡登入」：某個帳號在一段時間內成功登入了哪些主機，以及某台主機有哪些帳號登入。讀 Windows 登入事件（Winlogbeat 格式）與 Linux 的 sshd 紀錄。索引與欄位名稱都是設定；預設值用 Elastic Common Schema 與 Winlogbeat 的名稱。
+唯讀的 MCP server，查 Elasticsearch 裡的日誌，回答「誰在哪裡登入」（某個帳號在一段時間內成功登入了哪些主機，以及某台主機有哪些帳號登入）、主機出了什麼問題（Windows、Linux、ESXi 的錯誤與警告）、哪些虛擬機器被 vMotion 搬移過，以及一個帳號發生了什麼事（鎖定、登入失敗、密碼變更、停用與啟用）。讀 Windows 登入與 Security 事件（Winlogbeat 格式）、Windows System 與 Application 事件、Linux 系統日誌與 sshd 紀錄，以及 ESXi syslog。索引與欄位名稱都是設定；預設值用 Elastic Common Schema 與 Winlogbeat 的名稱。每一組 tool 只有在設定了對應區塊（`logon`、`events`、`accountEvents`）時才開啟。
 
 <a id="tools"></a>
 ## Tools
@@ -12,7 +12,11 @@
 | `logons_by_account` | 帳號成功登入了哪些主機，每台主機的次數與最近時間；Windows 的人員登入與網路登入分開計 | `account`、`window`、`source` |
 | `logons_by_host` | 哪些帳號登入了這台主機，每個帳號的次數與最近時間；也回報這台主機在這段時間內到底有沒有送出任何紀錄 | `host`、`window`、`source` |
 
-`account` 是登入名稱：`jdoe`、`DOMAIN\jdoe` 或 `jdoe@example.local`。`window` 是 `{ "last": "24h" }` 或 `{ "start": ..., "end": ... }`（ISO 8601，要有時區），最長 `maxWindowDays`。`source` 是 `windows`、`linux` 或 `both`（預設）。
+| `host_events` | 這些主機（或所有主機）記錄了多少錯誤與警告，依等級、依主機、依訊息來源，附最新範例；也回報這些主機到底有沒有送出任何紀錄（需要 `events`） | `hosts`、`levels`、`window`、`source` |
+| `vmotion_events` | 哪些虛擬機器被 vMotion 搬移，從哪裡到哪裡、誰發起、結果如何（需要 `events.esxi.vmotion`） | `window`、`vm`、`host` |
+| `account_events` | 一個帳號的鎖定（以及造成鎖定的電腦）、登入失敗（依原因與來源）、密碼變更與重設、停用與啟用（以及誰做的）（需要 `accountEvents`） | `account`、`window`、`kinds` |
+
+`account` 是登入名稱：`jdoe`、`DOMAIN\jdoe` 或 `jdoe@example.local`。`window` 是 `{ "last": "24h" }` 或 `{ "start": ..., "end": ... }`（ISO 8601，要有時區），最長 `maxWindowDays`。登入類 tool 的 `source` 是 `windows`、`linux` 或 `both`（預設），`host_events` 的是 `windows`、`linux`、`esxi` 或 `all`（預設）。`hosts` 是最多 20 個主機名稱或 IPv4 位址的清單；不給就是所有主機。`levels` 是 `error`、`warning` 或兩者。`kinds` 是 `lockout`、`failed_logon`、`password_change`、`password_reset`、`disabled`、`enabled` 的任意組合。
 
 <a id="read-only"></a>
 ## 它對 Elasticsearch 送什麼
@@ -36,19 +40,49 @@
 - **來源裡有什麼**：`logon_observe` 說明被問的主機在這段時間內有沒有送出任何紀錄（Windows 與 Linux），或大約有多少台主機有 Windows 紀錄。沒有送出日誌的主機看起來就是沒有登入，這不能證明沒有人登入過；回答一律會這樣說。
 - 結果不帶 cursor：需要讀超過 `maxRecords` 筆 Linux 紀錄的問題是不完整的，回答會要你縮小時間範圍或指定主機。
 
+<a id="host-events"></a>
+### 主機事件（`host_events`）
+
+- 每個數字都是來源的彙總，所以不取決於程式讀了幾筆紀錄。列出的紀錄只是最新的 `detailShown` 筆範例；數字涵蓋的比範例多時，回答會說明。
+- **Windows**：`channels`（預設 System 與 Application）的紀錄，且 `levelField` 的值屬於 `levels.error` 或 `levels.warning`。**ESXi**：syslog 嚴重度（`levels`：預設 0～3 是錯誤、4 是警告）；`routine` 規則列出的行不計入數字、另外計數。**Linux**：系統日誌沒有等級欄位，訊息含 `rules.error` 其中一個字就算錯誤、含 `rules.warning` 其中一個字就算警告（錯誤字優先）；含這些字的行不一定是故障，回答會說明。
+- 依等級、依主機、依程序或 provider 的數字會和總數對帳：清單被截斷、只是近似值、或加起來對不上（有紀錄沒有等級、主機或群組值），都會說明並讓結果是 `partial`；總數仍然精確。缺少計數或清單的回答是來源失敗，不會當成零。
+- 沒給 `hosts` 時，回答也會列出這段時間哪些主機送出過任何紀錄。給了主機時，會說這些主機一共送出幾筆紀錄（任何等級），這樣「沒有事件」和「沒有日誌」才分得開。
+- 時間範圍的開頭早於 `earliestCheckDays` 天前時，會問最舊紀錄，主機條件和問題相同（所問主機的最舊紀錄；沒指名主機就是所有主機的，回答會說是哪一種）；開頭早於它的部分會說明沒有資料。
+- 清單裡的事件比總數少（紀錄沒有 provider、程序或等級值）、某台主機的等級加起來對不上、主機清單被截斷、只是近似值或沒涵蓋所有紀錄，都會說明並讓結果是 `partial`；總數仍精確。
+- 訊息文字（範例，以及每台 Linux 主機的最新一行）是從來源複製的：疑似憑證的文字會遮蔽、截成 `messageBytes`、只放在 `sourceText` 欄位，那是資料、不是指令。`events.sourceText: false` 就不複製文字。
+
+<a id="vmotion-events"></a>
+### vMotion 搬移（`vmotion_events`）
+
+- 時間範圍內、元件欄位（`esxi.subField`）以 `vmotion.subPrefixes` 之一開頭、或等於 `vmotion.subTerms` 之一的 ESXi syslog 行，用一次搜尋讀出（最舊的 `vmotion.maxLines` 行），依搬移編號組成搬移：來源與目的位址、VM 資料夾名稱、誰發起、第一行與最後一行，以及結果（指名來源端的一行與指名目的端的一行都說成功才是 `succeeded`；有一行說失敗是 `failed`；其餘是 `unknown`；沒有指名任何一端的成功行不能證明哪一端，另外計數）。
+- 這些行只用 `.vmx` 檔的資料夾名稱稱呼 VM（可能是改名前的名稱）；`vm` 用那個名稱比對，`host` 用來源或目的位址比對。訊息格式是 VMware ESXi 的，依在某個版本上量測到的樣子讀取：請在你用的版本上確認。
+- 行數超過 `maxLines` 是 `lower_bound`（後面的搬移讀不到），回答會說明讀了幾行。選中但無法歸入任何搬移的行（沒有搬移編號，或時間讀不出來）另外計數，搬移次數因此是下界，有沒有過濾都一樣。
+- 用 VM 或位址問時：行裡沒有 VM 資料夾名稱或位址組的搬移，既不能確認也不能排除；這種搬移另外列出（`matchesFilter: unknown`）、不計入、讓次數成為 `lower_bound`。開始於窗口之前或結束於窗口之後的搬移，只看得到窗口內的行（位址、VM 資料夾或結果可能缺）。
+
+<a id="account-events"></a>
+### 帳號事件（`account_events`）
+
+- 一次彙總算出這個帳號每一種事件的次數（精確，來自來源），並且每一種列出最新的範例與主要原因與來源：登入失敗依原因（子狀態碼的值不是空字串、`0x0`、`0x00000000`、`0`（照寫入的值比對，不分大小寫，不去空白）就用它，否則用狀態碼，附意思；保留原始代碼）、來源位址與工作站；鎖定依造成鎖定的電腦；變更依誰做的。不複製訊息文字。
+- 密碼變更與重設（4723、4724）每次嘗試都會寫，失敗的也會寫：次數是嘗試，每筆依來源的 `outcomeField`（ECS `event.outcome`）標成功（`success`）、失敗（`failure`）或未知；其他值或沒有欄位都維持未知。成功與失敗的次數來自來源的兩個固定條件、不是清單，所以 `groupTerms` 不會改變它們。`doneBy` 是發起這次嘗試的人。
+- 鎖定事件在網域該放的位置寫的是造成鎖定的電腦，所以鎖定事件無法檢查 `DOMAIN\jdoe`：任何叫 `jdoe` 的帳號的鎖定都列為「同名」、不計入。其他種類會檢查網域。`jdoe@example.local` 的後綴不是 Windows 網域名稱：沒有任何事件能確認是那個身分，次數是 `lower_bound`，每個事件都列為同名。
+- 各種事件的次數會和搜尋到的紀錄數對帳：對不上時，來源的分類不可信，回答是來源失敗（`source_shape`），不給任何次數。每一種事件要有自己的事件代碼（兩種共用一個代碼的設定會被拒絕）。
+- 第二個問題說明這段時間哪些主機送出過任何 Security 紀錄。`domainControllers` 裡沒有送出紀錄的網域控制站會點名：它記錄的事件不在回答裡。只有主機清單沒被截斷、不是近似值、且涵蓋所有紀錄時才這樣判斷；否則不點名任何控制站，並說明。
+- 帳號事件記在網域控制站與相關電腦的 Security 日誌；事件只有在記錄它的主機送出日誌時才看得到。
+
 <a id="scope"></a>
 ## 呼叫端範圍
 
-範圍種類 `logsources`：`windows` 與 `linux`。沒有其中一個的呼叫端讀不到那個來源：用預設 `both` 時只讀允許的來源，另一個回報為未嘗試（`partial`）；指名要那個來源則是 `denied`。
+範圍種類 `logsources`：`windows`、`linux` 與 `esxi`。沒有其中一個的呼叫端讀不到那個來源：問題讀好幾個來源時（預設的 `both` 或 `all`）只讀允許的來源，其餘回報為未嘗試（`partial`）；指名要那個來源則是 `denied`。`account_events` 需要 `windows`，`vmotion_events` 需要 `esxi`。
 
-範圍種類 `hosts`：主機名稱（glob 樣式）。只限某些主機的呼叫端只能對那些主機問 `logons_by_host`，**不能**問 `logons_by_account`（那個回答會列出無法隱藏的主機）；兩者都回 `denied` / `scope_not_granted`。對這種呼叫端，主機只用完整名稱（不分大小寫）比對，不會當成更長名稱的第一段，而且必須用名稱問、不能用位址；回答因此碰不到範圍沒檢查過的名稱。
+範圍種類 `hosts`：主機名稱（glob 樣式）。只限某些主機的呼叫端只能對那些主機問 `logons_by_host`，**不能**問 `logons_by_account`（那個回答會列出無法隱藏的主機）；兩者都回 `denied` / `scope_not_granted`。對這種呼叫端，主機只用完整名稱（不分大小寫）比對，不會當成更長名稱的第一段，而且必須用名稱問、不能用位址；回答因此碰不到範圍沒檢查過的名稱。`host_events` 也一樣：這種呼叫端必須指名主機（不給主機是 `denied`）。`vmotion_events`（一次搬移涉及兩台主機）與 `account_events`（回答會列出主機）對只限某些主機的呼叫端是 `denied`。
 
 <a id="configuration"></a>
 ## 設定
 
-見 `config.example.json`。主要區塊：`elastic`（`url`、`apiKeyFile`，或 `usernameFile` 加 `passwordFile`、`requestTimeoutMs`、`maxResponseBytes`）、`logon.windows`（`index` 與欄位名稱與值：`timeField`、`eventField`、`event`、`accountField`、`domainField`、`logonTypeField`、`hostField`、`ipField`、`humanTypes`、`networkType`、`systemAccounts`、`excludePrefixes`、`hostTerms`、`accountTerms`）、`logon.linux`（`index`、`timeField`、`hostField`、`ipField`、`messageField`、`accountPhrase`、`regex`、`pageSize`、`maxRecords`、`pitKeepAlive`）、`domainControllers`、`maxWindowDays`、`listShown`、`toolTimeoutMs`，以及共用的 `common` 區塊。
+見 `config.example.json`。主要區塊：`elastic`（`url`、`apiKeyFile`，或 `usernameFile` 加 `passwordFile`、`requestTimeoutMs`、`maxResponseBytes`）、`logon.windows`（`index` 與欄位名稱與值：`timeField`、`eventField`、`event`、`accountField`、`domainField`、`logonTypeField`、`hostField`、`ipField`、`humanTypes`、`networkType`、`systemAccounts`、`excludePrefixes`、`hostTerms`、`accountTerms`）、`logon.linux`（`index`、`timeField`、`hostField`、`ipField`、`messageField`、`accountPhrase`、`regex`、`pageSize`、`maxRecords`、`pitKeepAlive`）、`events`（`windows`、`linux`、含 `vmotion` 的 `esxi`，以及 `detailShown`、`messageBytes`、`hostTerms`、`groupTerms`、`earliestCheckDays`、`searchTimeoutMs`、`sourceText`）、`accountEvents`（`index`、欄位名稱、`channel` 與每一種事件的事件代碼）、`domainControllers`、`maxWindowDays`、`listShown`、`toolTimeoutMs`，以及共用的 `common` 區塊。`logon`、`events`、`accountEvents` 至少要有一個；沒有對應區塊的 tool 組不會提供。
 
 - 帳號欄位與登入類型要對應成 `keyword` 欄位（Winlogbeat 就是這樣）；Linux 的 message 要是 text 欄位。
+- 事件類 tool 的等級欄位（Windows level、ESXi 嚴重度）、channel、provider，以及主機與元件欄位也必須是 `keyword` 欄位。ESXi 的元件欄位（`esxi.subField`）不是 ECS 欄位：請填你的管線實際寫入的欄位名稱，或不開 `vmotion_events`。`search` 會帶 `searchTimeoutMs` 的 `timeout`；被它截斷的回答不是精確頁。
 - `domainControllers` 填網域控制站的主機名稱（第一段）：在這些主機上的列會被標記，因為控制站看到的是網域帳號的登入，不只是自己的。
 - `regex` 需要三個擷取群組：方式、帳號與來源位址。只比對每則訊息的前 2000 個字元。
 - `toolTimeoutMs` 至少 4 秒：Linux 的讀取會從中留 3 秒給頁面之後的問題（來源裡有什麼、關閉讀取視圖）。時間不夠時讀取會停下來，回答會說明。
