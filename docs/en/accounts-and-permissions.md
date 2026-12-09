@@ -156,3 +156,27 @@ Every call binds with the read-only account, runs the searches below and unbinds
 Every value in `<value>` is a caller's text after checks and RFC 4515 escaping; a caller never gives a filter. The bind account is rejected by the directory when its password is wrong: the server then stops binding for `ldap.bindFailureCooldownSec` so that the account is not locked.
 
 Not given and never needed: any group membership, any write, reset or unlock right, and any request other than bind, search and unbind (and StartTLS before the bind).
+
+<a id="elastic-logs"></a>
+## elastic-logs
+
+<a id="elastic-logs-account"></a>
+### Elasticsearch account
+
+- An API key (the file holds the base64 value of `id:key`, named by `elastic.apiKeyFile`) or a user (`elastic.usernameFile` and `elastic.passwordFile`) with a role that has **only** index privileges on the configured indices: `read` and `view_index_metadata`. No cluster privilege, and no `write`, `delete`, `manage` or `create_index` privilege.
+- Example role body (adjust the patterns to `logon.windows.index` and `logon.linux.index`):
+
+```json
+{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*"], "privileges": ["read", "view_index_metadata"] } ] }
+```
+
+- Reaching the cluster needs only its HTTPS port (by default 9200).
+
+<a id="elastic-logs-tools"></a>
+### Per tool
+
+| tool | requests | caller scope |
+|---|---|---|
+| `logons_by_account`, `logons_by_host` | Windows: `POST /<index>/_search` twice (an aggregation over the successful-logon event, then a count of what the source holds in the window). Linux: `POST /<index>/_pit?keep_alive=<pitKeepAlive>`, then `POST /_search` with that point in time page after page (`search_after`), then `DELETE /_pit`; by host also one `POST /<index>/_search` count | `logsources` (`windows`, `linux`) and `hosts` (host name patterns; `logons_by_account` needs `*`) |
+
+Search is a read. A point in time is the only state these requests create on the cluster: it is kept at most `pitKeepAlive` between pages, closed when the call ends and expires by itself otherwise. Not given and never needed: any cluster privilege and any privilege that writes, deletes or manages an index.

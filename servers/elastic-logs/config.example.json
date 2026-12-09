@@ -1,0 +1,55 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "logsources": ["*"], "hosts": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["logons_by_host"], "scopes": { "logsources": ["windows", "linux"], "hosts": ["web-*"] } }
+    ]
+  },
+  "elastic": {
+    "url": "https://elastic.example.local:9200",
+    "apiKeyFile": "/run/secrets/ops-mcp-elastic-api-key",
+    "requestTimeoutMs": 20000,
+    "maxResponseBytes": 20000000
+  },
+  "logon": {
+    "windows": {
+      "index": "winlogbeat-*",
+      "timeField": "@timestamp",
+      "eventField": "event.code",
+      "event": "4624",
+      "accountField": "winlog.event_data.TargetUserName",
+      "domainField": "winlog.event_data.TargetDomainName",
+      "logonTypeField": "winlog.event_data.LogonType",
+      "humanTypes": ["2", "7", "10", "11"],
+      "networkType": "3",
+      "hostField": "host.name",
+      "ipField": "host.ip",
+      "systemAccounts": ["SYSTEM", "ANONYMOUS LOGON", "LOCAL SERVICE", "NETWORK SERVICE"],
+      "excludePrefixes": ["DWM-", "UMFD-"],
+      "hostTerms": 100,
+      "accountTerms": 100
+    },
+    "linux": {
+      "index": "filebeat-*",
+      "timeField": "@timestamp",
+      "hostField": "host.name",
+      "ipField": "host.ip",
+      "messageField": "message",
+      "accountPhrase": "^[A-Za-z0-9_]+$",
+      "regex": "Accepted (\\S+) for (\\S+) from (\\S+) port \\d+",
+      "pageSize": 500,
+      "maxRecords": 5000,
+      "pitKeepAlive": "1m"
+    }
+  },
+  "domainControllers": ["dc01", "dc02"],
+  "maxWindowDays": 31,
+  "listShown": 50,
+  "toolTimeoutMs": 30000
+}

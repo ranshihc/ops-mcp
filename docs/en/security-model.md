@@ -58,6 +58,16 @@
 - A rejected bind pauses every controller for `ldap.bindFailureCooldownSec`, so a wrong password is not retried into a lockout.
 - Display names are masked and capped (`messageBytes`) and given only inside `sourceText`.
 
+<a id="elastic-logs"></a>
+## elastic-logs
+
+- Only search and the opening and closing of a point in time, listed in [accounts-and-permissions](accounts-and-permissions.md#elastic-logs). The client module has four request functions and no other path (`DELETE /_pit` is used only with the id this server opened); the tests record every request and check that nothing else, and no script, is sent.
+- Fixed request templates only: a caller's value is checked (no space, wildcard, quote or path character) and placed in one value position of a JSON body; a caller never gives a query, an index, a field name or a path. Indices and field names come from the configuration and are checked when it loads.
+- A point in time is kept at most `pitKeepAlive` (never over 5 minutes) between pages and is closed when the call ends, also after an error or a timeout.
+- A caller limited to some hosts (`hosts` scope) may not ask by account, because that answer lists hosts.
+- HTTPS is mandatory with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. The API key or password is read from a file once and never appears in an answer, an error or the audit log (tested).
+- Only the parsed parts of a log line (the method, the account and the source address, each cut to a fixed length) are returned, never the whole line.
+
 <a id="callers"></a>
 ## Caller authorization
 

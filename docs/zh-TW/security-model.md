@@ -58,6 +58,16 @@
 - bind 被拒絕時所有控制站暫停 `ldap.bindFailureCooldownSec`，所以錯誤的密碼不會被重試到鎖定帳號。
 - 顯示名稱會遮蔽並限制長度（`messageBytes`），並且只放在 `sourceText` 裡。
 
+<a id="elastic-logs"></a>
+## elastic-logs
+
+- 只有 search，以及 point in time 的開啟與關閉，如 [accounts-and-permissions](accounts-and-permissions.md#elastic-logs) 所列。client 模組只有四個請求函式、沒有別的路徑（`DELETE /_pit` 只用於本 server 自己開的 id）；測試記錄每個請求，確認不會送出別的請求，也不會送出任何 script。
+- 只用固定的請求模板：呼叫端的值先檢查（不得有空白、萬用字元、引號或路徑字元），再放進 JSON 請求內容裡的一個值的位置；呼叫端從不給查詢、索引、欄位名稱或路徑。索引與欄位名稱來自設定檔，載入時就檢查。
+- point in time 在頁與頁之間最多保留 `pitKeepAlive`（不會超過 5 分鐘），呼叫結束時關閉，發生錯誤或逾時時也一樣。
+- 只限某些主機的呼叫端（`hosts` 範圍）不能依帳號查詢，因為那個回答會列出主機。
+- 一律使用 HTTPS 並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。API key 或密碼只在啟動時從檔案讀一次，不會出現在回答、錯誤或稽核紀錄裡（有測試）。
+- 只回傳一行紀錄解析出來的部分（方式、帳號與來源位址，各自截成固定長度），不回傳整行。
+
 <a id="callers"></a>
 ## 呼叫端授權
 

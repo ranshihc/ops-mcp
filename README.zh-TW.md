@@ -17,8 +17,9 @@
 | `nutanix-prism` | Nutanix Prism Element（v2 REST API） | `cluster_summary`、`host_state`、`vm_state`、`alerts`、`recent_tasks` |
 | `hpe-ilo` | HPE iLO（Redfish） | `iml_events`、`roster_events`、`server_health`、`power_state`、`hardware_inventory` |
 | `windows-ad` | Active Directory（LDAP over TLS） | `account_status`、`account_search`、`group_members`、`domain_controllers` |
+| `elastic-logs` | Elasticsearch（Windows 登入事件、Linux sshd 紀錄） | `logons_by_account`、`logons_by_host` |
 
-規劃中：`elastic-logs`、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
+規劃中：`elastic-logs` 的其餘 tool（主機事件、vMotion 事件、帳號事件）、`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
 
 <a id="how-it-works"></a>
 ## 運作方式

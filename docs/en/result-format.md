@@ -75,4 +75,4 @@ The same list, machine-readable: `schema/reason-codes.json`. Page cursors are de
 | `unsupported` | `no_matching_fields`, `metric_not_in_layer` |
 | `not_found` | `not_in_inventory`, `not_in_history`, `no_relation`, `unknown_target`, `no_data`, `account_not_found`, `group_not_found` |
 | `ambiguous` | `multiple_assets`, `multiple_targets`, `matched_outside_window`, `multiple_accounts`, `multiple_groups` |
-| `failed` | `source_unreachable`, `source_permission_denied`, `source_schema_mismatch`, `source_shape`, `source_error`, `source_response_too_large`, `row_too_large`, `write_refused`, `source_identity`, `source_redirect`, `source_auth_rejected`, `source_auth_paused`, `source_tls_failed`, `source_all_failed`, `target_busy`, `timeout`, `internal_error` |
+| `failed` | `source_unreachable`, `source_permission_denied`, `source_schema_mismatch`, `source_shape`, `source_error`, `source_response_too_large`, `row_too_large`, `write_refused`, `source_identity`, `source_redirect`, `source_auth_rejected`, `source_auth_paused`, `source_tls_failed`, `source_all_failed`, `source_page_unreliable`, `target_busy`, `timeout`, `internal_error` |

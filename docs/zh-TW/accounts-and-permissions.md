@@ -156,3 +156,27 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 `<value>` 都是呼叫端文字經檢查與 RFC 4515 跳脫後的結果；呼叫端從不給 filter。唯讀帳號密碼錯誤時目錄會拒絕 bind：這時 server 在 `ldap.bindFailureCooldownSec` 內停止 bind，避免帳號被鎖定。
 
 不給也不需要：任何群組成員資格、任何寫入、重設或解鎖權利，以及 bind、search、unbind（與 bind 前的 StartTLS）以外的任何請求。
+
+<a id="elastic-logs"></a>
+## elastic-logs
+
+<a id="elastic-logs-account"></a>
+### Elasticsearch 帳號
+
+- 一把 API key（檔案內容是 `id:key` 的 base64 值，由 `elastic.apiKeyFile` 指定），或一個使用者（`elastic.usernameFile` 與 `elastic.passwordFile`），所屬角色**只有**設定索引上的索引權限：`read` 與 `view_index_metadata`。不給任何叢集權限，也不給 `write`、`delete`、`manage` 或 `create_index` 權限。
+- 角色內容範例（樣式請依 `logon.windows.index` 與 `logon.linux.index` 調整）：
+
+```json
+{ "indices": [ { "names": ["winlogbeat-*", "filebeat-*"], "privileges": ["read", "view_index_metadata"] } ] }
+```
+
+- 連到叢集只需要它的 HTTPS 埠（預設 9200）。
+
+<a id="elastic-logs-tools"></a>
+### 逐 tool
+
+| tool | 請求 | 呼叫端範圍 |
+|---|---|---|
+| `logons_by_account`、`logons_by_host` | Windows：`POST /<index>/_search` 兩次（先對成功登入事件做彙總，再數這段時間來源裡有什麼）。Linux：`POST /<index>/_pit?keep_alive=<pitKeepAlive>`，接著用該 point in time 一頁一頁 `POST /_search`（`search_after`），最後 `DELETE /_pit`；依主機問時另外一次 `POST /<index>/_search` 計數 | `logsources`（`windows`、`linux`）與 `hosts`（主機名稱樣式；`logons_by_account` 需要 `*`） |
+
+search 是讀取。point in time 是這些請求在叢集上建立的唯一狀態：頁與頁之間最多保留 `pitKeepAlive`，呼叫結束時關閉，沒關成也會自己到期。不給也不需要：任何叢集權限，以及任何會寫入、刪除或管理索引的權限。

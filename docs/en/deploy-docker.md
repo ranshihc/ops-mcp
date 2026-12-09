@@ -104,6 +104,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `windows-ad` is started the same way, with the bind name and password files (`/run/secrets/ops-mcp-ad-bind-name` and `/run/secrets/ops-mcp-ad-bind-password`, as in its `config.example.json`). It reaches the controllers only over TLS: LDAPS (port 636), or StartTLS on port 389 with `ldap.security` set to `starttls`. The controller certificates must carry the host names used in the URLs; a private CA is given with `NODE_EXTRA_CA_CERTS`. After the bind account's password is fixed on the directory, restart the container: the credential files are read at start, and a rejected bind pauses all controllers for `ldap.bindFailureCooldownSec`.
 
+- `elastic-logs` is started the same way, with the API key file (`/run/secrets/ops-mcp-elastic-api-key`, as in its `config.example.json`) or a user name and password file pair. It reaches the cluster only over HTTPS; the cluster certificate must carry the host name used in `elastic.url`, and a private CA is given with `NODE_EXTRA_CA_CERTS`. Map the fields of `logon.windows` and `logon.linux` to your own indices before the first start: the defaults are the Elastic Common Schema and Winlogbeat names.
+
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host
 

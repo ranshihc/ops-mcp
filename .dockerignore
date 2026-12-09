@@ -8,6 +8,7 @@
 !servers/nutanix-prism/src/**
 !servers/hpe-ilo/src/**
 !servers/windows-ad/src/**
+!servers/elastic-logs/src/**
 !pyproject.toml
 !uv.lock
 !.python-version
