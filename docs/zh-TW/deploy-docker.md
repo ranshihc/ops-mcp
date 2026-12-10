@@ -106,6 +106,10 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `elastic-logs` 也用同樣的方式啟動，另外掛 API key 檔（`/run/secrets/ops-mcp-elastic-api-key`，和它的 `config.example.json` 一致），或一組使用者名稱與密碼檔。它只用 HTTPS 連叢集；叢集憑證必須含 `elastic.url` 裡用的主機名稱，私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。第一次啟動前，先把 `logon.windows` 與 `logon.linux` 的欄位對應到你自己的索引：預設值是 Elastic Common Schema 與 Winlogbeat 的名稱。
 
+- `kubernetes` 也用同樣的方式啟動，另外掛 service account token 檔（`/run/secrets/ops-mcp-k8s-prod-token`）與 API server 的 CA 檔（`/run/secrets/ops-mcp-k8s-prod-ca`），和它的 `config.example.json` 一致。請先用 `servers/kubernetes/rbac/read-only.yaml` 建立帳號與權限（修改後以叢集管理員帳號套用）。它只用 HTTPS 連 API server；憑證必須含 `clusters.<name>.server` 裡用的名稱，或設定 `tlsServerName`。長效的 token Secret，或在檔案裡定期更新的短效 token，兩種都可以，因為每次呼叫都會重讀該檔。
+
+- `rancher` 也用同樣的方式啟動，另外掛 API token 檔（`/run/secrets/ops-mcp-rancher-token`，和它的 `config.example.json` 一致）。它只用 HTTPS 連 Rancher；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。
+
 <a id="same-host-http"></a>
 ## 同一台主機上以 http 連 Prometheus
 

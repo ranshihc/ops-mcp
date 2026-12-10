@@ -183,3 +183,54 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 | `account_events` | `POST /<index>/_search`：對這個帳號的 Security 事件做一次彙總（每種事件的次數、範例、原因與來源），以及哪些主機送出過 Security 紀錄的計數 | `logsources`（`windows`）；`hosts` 必須是 `*` |
 
 search 是讀取。point in time 是這些請求在叢集上建立的唯一狀態：頁與頁之間最多保留 `pitKeepAlive`，呼叫結束時關閉，沒關成也會自己到期。不給也不需要：任何叢集權限，以及任何會寫入、刪除或管理索引的權限。
+
+<a id="kubernetes"></a>
+## kubernetes
+
+<a id="kubernetes-account"></a>
+### Service account
+
+- 一個只對下列資源有 `get` 與 `list` 的 service account：`pods`、`pods/log`、`events` 與 `nodes`（core API）、`deployments`（`apps`），以及 `metrics.k8s.io` 的 `pods` 與 `nodes`。範例 `servers/kubernetes/rbac/read-only.yaml` 正是這些，本儲存庫有測試：若它列了別的就失敗。
+- 不要授予 `secrets`、`configmaps`、任何寫入動詞、`pods/exec`、`pods/attach`、`pods/portforward`、任何 `proxy` 子資源或萬用字元。server 沒有呼叫它們的程式，但帳號本身也不該做得到。
+- service account token 放在 `clusters.<name>.tokenFile` 指定的檔案。server 每次呼叫都重讀該檔，所以輪換 token 後不必重啟。連到 API server 只需要它的 HTTPS 埠（通常 6443）。
+- 若部署者把 namespace 的角色逐個 namespace 綁定，仍須為叢集綁定節點角色：沒有它，`node_status` 與節點的 `resource_usage` 會回 `source_permission_denied`。並在 server 設定裡對呼叫端授予相同的 namespace。
+
+<a id="kubernetes-tools"></a>
+### 逐 tool
+
+每個請求都是帶 service account token 的 `GET`；沒有 watch、沒有寫入。名稱與 selector 都由程式用檢查過的值建立。
+
+| tool | 請求 | 呼叫端範圍 |
+|---|---|---|
+| `list_pods` | `GET /api/v1/namespaces/<namespace>/pods`（能讀每個 namespace 的呼叫端可用 `GET /api/v1/pods`），帶 `limit`、`continue`，可另帶 `fieldSelector=status.phase=<phase>` 與 `labelSelector=<key>=<value>` | `namespaces` |
+| `pod_detail` | `GET /api/v1/namespaces/<namespace>/pods/<pod>` | `namespaces` |
+| `pod_logs_tail` | `GET /api/v1/namespaces/<namespace>/pods/<pod>`（檢查容器），再 `GET /api/v1/namespaces/<namespace>/pods/<pod>/log`，帶 `container`、`tailLines`、`limitBytes`、`previous` | `namespaces` |
+| `deployments` | `GET /apis/apps/v1/namespaces/<namespace>/deployments`（或 `GET /apis/apps/v1/deployments`），帶 `limit`、`continue`，可另帶 `labelSelector` | `namespaces` |
+| `events` | `GET /api/v1/namespaces/<namespace>/events`（或 `GET /api/v1/events`），帶 `limit`、`continue`，可另帶對 `type` 與 `involvedObject.name` 的 `fieldSelector` | `namespaces` |
+| `node_status` | `GET /api/v1/nodes`，帶 `limit`、`continue`，可另帶 `fieldSelector=metadata.name=<node>` | `clusters` |
+| `resource_usage` | 節點：`GET /apis/metrics.k8s.io/v1beta1/nodes` 與 `GET /api/v1/nodes`（可分配量）；pod：`GET /apis/metrics.k8s.io/v1beta1/namespaces/<namespace>/pods`（或 `GET /apis/metrics.k8s.io/v1beta1/pods`） | 節點用 `clusters`，pod 用 `namespaces` |
+
+不給、也不需要：任何寫入、任何 `exec`、`attach`、`portforward` 或 `proxy`、`secrets`、`configmaps`，以及上列 `GET` 以外的任何請求。
+
+<a id="rancher"></a>
+## rancher
+
+<a id="rancher-account"></a>
+### Rancher 使用者與 token
+
+- 一個只能檢視的 Rancher 使用者：沒有管理員角色，在任何叢集上也沒有 owner 或 member 角色。需要的權限是讀取要顯示的叢集的叢集、專案與節點物件。內建角色的名稱隨 Rancher 版本而異：驗收時請確認這個帳號能列出叢集、專案與節點，而且其他什麼都不能做。
+- 為該使用者建立 API token，放在 `rancher.tokenFile` 指定的檔案。server 每次呼叫都重讀該檔。連到 Rancher 只需要它的 HTTPS 埠。
+
+<a id="rancher-tools"></a>
+### 逐 tool
+
+每個請求都是以 Bearer 標頭帶 API token 的 `GET`；用戶端只有一個方法固定的請求函式與三個集合。
+
+| tool | 請求 | 呼叫端範圍（`clusters`） |
+|---|---|---|
+| `clusters` | `GET /v3/clusters`，帶 `limit` 與 `marker`，逐頁讀 | 叢集名稱；範圍外的叢集不列出 |
+| `projects` | `GET /v3/clusters` 帶 `name`，再 `GET /v3/projects` 帶 `clusterId`、`limit` 與 `marker` | 叢集名稱 |
+| `nodes` | `GET /v3/clusters` 帶 `name`，再 `GET /v3/nodes` 帶 `clusterId`、`limit` 與 `marker` | 叢集名稱 |
+| `cluster_health` | `GET /v3/clusters` 帶 `name`，再 `GET /v3/nodes` 帶 `clusterId`、`limit` 與 `marker` | 叢集名稱 |
+
+不給、也不需要：任何寫入、任何 token 或認證物件，以及三個集合以外的任何路徑。

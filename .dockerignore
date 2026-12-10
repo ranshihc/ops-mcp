@@ -9,6 +9,8 @@
 !servers/hpe-ilo/src/**
 !servers/windows-ad/src/**
 !servers/elastic-logs/src/**
+!servers/kubernetes/src/**
+!servers/rancher/src/**
 !pyproject.toml
 !uv.lock
 !.python-version

@@ -70,6 +70,13 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 
 `servers/elastic-logs/tests/fake-es.ts` 是一個小型 Elasticsearch，資料是合成的 Windows 登入事件與 sshd 紀錄。它只計算程式會送出的查詢與彙總形式（不是通用的搜尋），用 `search_after` 排序與分頁，並保存 point in time 的快照，所以測試看到的是程式真正選取與讀到的東西：兩頁之間才出現的紀錄不會被計入、point in time 的 id 改變時會跟著用新的、每個開過的 point in time 都會被關閉。它記錄每個請求：測試檢查送出的只有 search 與 point in time 的開啟、關閉，形式固定、沒有 script。它可以逾時、讓 shard 失敗、給下界的總數、拒絕 point in time、讓某一頁失敗或回傳錯誤狀態。給事件類 tool 用時，它也有 System、Application、Security 與 ESXi syslog 紀錄、Linux 系統日誌行與 vMotion 搬移紀錄行，會計算 `match`、`match_all` 與 `top_hits`，而且 `case_insensitive` 查詢和 Elasticsearch 一樣只折疊 ASCII 字母。測試也可以在回答送出前改掉它（拿掉一個計數或一份清單），確認缺少的數字不會被當成零。
 
+<a id="fake-k8s-rancher"></a>
+## 假 Kubernetes API 與假 Rancher
+
+`servers/kubernetes/tests/fake-k8s.ts` 是一個小型 Kubernetes API server，資料是合成的 pod、deployment、事件、節點與 metrics（TLS 憑證每次執行時產生，和假目錄伺服器相同）。它檢查 bearer token，像真的 API 一樣用 `limit` 與 `continue` 分頁，可對某個 namespace 回 403、對 metrics API 回 404、對過舊的 continue token 回 410、重導向到別的位址，也可送出超過要求的筆數，提供重複（series）事件與標準的 PodMetrics（只有各容器的用量），並像 kubelet 一樣在位元組上限停止 pod log（先選出最後幾行，所以最新的行會被丟掉），而且**刻意接受所有寫入方法**（權限過大的帳號）：測試記錄每個請求，檢查到達的只有文件列出的 `GET` 路徑，所以證明不依賴假的伺服器拒絕任何事。pod 帶有像憑證的環境變數值、annotations、volume 來源與 taint 的值，測試檢查它們一個都不會回來。另有一個測試讀用戶端模組的原始碼，檢查它點名了哪些套件方法。RBAC 範例會逐行讀取，對照允許的資源與動詞清單。
+
+`servers/rancher/tests/fake-rancher.ts` 對 Rancher v3 API 做同樣的事：依 `name` 與 `clusterId` 篩選，用 `limit` 與 `marker` 分頁，並且可以重複同一頁、回不是集合的東西、省略 marker 或讓第二頁失敗。它的物件帶有含認證的欄位（applied spec、annotations、agent 環境變數、節點 SSH 資料），這些絕不能回來。
+
 <a id="data"></a>
 ## 測試資料
 

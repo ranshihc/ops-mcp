@@ -1,0 +1,26 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "clusters": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["clusters", "cluster_health", "nodes"], "scopes": { "clusters": ["prod", "staging"] } }
+    ]
+  },
+  "rancher": {
+    "url": "https://rancher.example.local",
+    "tokenFile": "/run/secrets/ops-mcp-rancher-token",
+    "requestTimeoutMs": 15000,
+    "maxResponseBytes": 10000000,
+    "pageSize": 100,
+    "maxPages": 20
+  },
+  "maxRows": 100,
+  "sourceText": true,
+  "messageBytes": 300,
+  "toolTimeoutMs": 30000
+}

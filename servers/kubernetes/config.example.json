@@ -1,0 +1,31 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "clusters": ["*"], "namespaces": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["list_pods", "pod_detail", "pod_logs_tail", "deployments", "events"], "scopes": { "namespaces": ["prod/web-*", "prod/shop"] } }
+    ]
+  },
+  "clusters": {
+    "prod": {
+      "description": "example production cluster",
+      "server": "https://k8s-api.example.local:6443",
+      "caFile": "/run/secrets/ops-mcp-k8s-prod-ca",
+      "tokenFile": "/run/secrets/ops-mcp-k8s-prod-token"
+    }
+  },
+  "timeoutMs": 15000,
+  "maxRows": 100,
+  "logMaxLines": 500,
+  "logMaxBytes": 30000,
+  "eventsMaxScan": 1000,
+  "eventsMaxDays": 7,
+  "sourceText": true,
+  "messageBytes": 300,
+  "toolTimeoutMs": 30000
+}

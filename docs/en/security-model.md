@@ -70,6 +70,23 @@
 - `host_events` is a free-text tool (on by default, M17): the examples carry message text copied from the source, masked for credential-looking text, cut to `messageBytes` and put in `sourceText` fields, which are data, not instructions. `events.sourceText: false` or `disabledTools` turns the text or the tool off. `vmotion_events` and `account_events` copy no message text.
 - A caller limited to some hosts must name hosts, by name, for `host_events` and is refused `vmotion_events` and `account_events`.
 
+<a id="kubernetes"></a>
+## kubernetes
+
+- Only `GET` calls listed in [accounts-and-permissions](accounts-and-permissions.md#kubernetes). One module talks to the cluster and imports three classes of the client library; the tests read its source (no exec, attach, port-forward, proxy, patch, delete, secrets, configmaps or watch exists) and record every request against a fake API that accepts writes, so a missing refusal on the cluster side cannot hide a write.
+- Names are checked against their Kubernetes syntax, enums and ranges are checked, and selectors are built by the program; a caller never gives a path, a selector or a field name. A namespace outside the caller's scope is refused before any request.
+- "All namespaces" is offered only to a caller who may read every namespace of the cluster, so no list is filtered silently.
+- Fixed field projection: environment variables, annotations, volume sources, secret and config map names and taint values never leave. Pod logs, event and condition messages are free text (on by default, M17), masked, cut and put only in `sourceText` fields; `sourceText: false` removes them and the log tool.
+- HTTPS with certificate checks; the CA is given as `caFile` or `NODE_EXTRA_CA_CERTS`; plain http is refused at load. The client library follows redirects by itself, so every request goes through a dispatcher that refuses any origin other than the configured API server: a redirect to another host is not followed (`source_redirect`), and a test checks that the other host is never contacted. The service account token is read from a file for every call and never appears in an answer, an error or the audit log (tested).
+
+<a id="rancher"></a>
+## rancher
+
+- Only `GET` of `/v3/clusters`, `/v3/projects` and `/v3/nodes`, listed in [accounts-and-permissions](accounts-and-permissions.md#rancher). The client has one request function with a fixed method and a path type that admits only these three; the tests record every request against a fake Rancher that accepts writes.
+- A cluster is named by the caller and checked against its scope before any request; the id Rancher answers with is syntax-checked before it is used. From a `next` link only the `marker` is taken, so a link to another host is never followed. Rows of another cluster are dropped, whatever the server returned.
+- Fixed field projection: the cluster spec and applied spec, annotations, agent environment variables, answers and node SSH details never leave. Message texts are free text (on by default), masked, cut and put only in `sourceText`.
+- HTTPS with certificate checks (plain http only for a loopback host); the API token is read from a file for every call and never appears in an answer, an error or the audit log (tested).
+
 <a id="callers"></a>
 ## Caller authorization
 
