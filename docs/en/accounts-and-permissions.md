@@ -234,3 +234,31 @@ Every request is a `GET` with the API token as a Bearer header; the client has o
 | `cluster_health` | `GET /v3/clusters` with `name`, then `GET /v3/nodes` with `clusterId`, `limit` and `marker` | the cluster name |
 
 Not given and never needed: any write, any token or credential object, and any path other than the three collections.
+
+<a id="linux-host"></a>
+## linux-host
+
+<a id="linux-host-account"></a>
+### Account on each host
+
+- A dedicated local account (the examples call it `opsmcp`): not in `wheel`, no `sudo` rule, no password login, its home and `~/.ssh` owned by root and not writable by the account, no `.bashrc` or other login script. Nothing else runs as it.
+- One line in its `authorized_keys`, see `servers/linux-host/remote/authorized_keys.example`: `restrict,command="/usr/local/libexec/ops-mcp-ro"` plus `from=` with the address of this service. `restrict` turns off pty, forwarding, agent, X11 and `~/.ssh/rc`; `command=` makes sshd run the script and nothing else, with the request of the client available only as `SSH_ORIGINAL_COMMAND`. The `Match User` block of `servers/linux-host/remote/sshd_config.example` sets the same limits once more on the server side; it turns off TCP forwarding and forwarding to Unix sockets separately (two switches in OpenSSH, the second from OpenSSH 6.7). Check the effective settings of the account with `sshd -T -C user=opsmcp,host=localhost,addr=192.0.2.1`: `allowtcpforwarding` and `allowstreamlocalforwarding` must both be `no`.
+- The script `servers/linux-host/remote/ops-mcp-ro` is copied to `/usr/local/libexec/ops-mcp-ro` (owned by root, mode `0755`). Record its `sha256sum` when you deploy it and compare after every change. A test of this repository runs this same file, unchanged, against a real sshd.
+- For `journal_summary` the account needs to read the system journal: put it in the group `systemd-journal` (or `adm`). That is the only group it gets. Without it the tool answers `partial` and says `journalGroupMissing`.
+- The private key of the service (a file named by `ssh.keyFile`, ed25519 recommended) belongs to this service only; give each host the public part only. Take the host key fingerprints (`hostKeys`) from the host itself, for example with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+- Reaching a host needs only its SSH port, from the address of this service.
+
+<a id="linux-host-tools"></a>
+### Per tool
+
+Every request is one SSH `exec` of a fixed request form. The script on the host then runs only the commands below, by absolute path, with a time limit, and writes nothing.
+
+| tool | what the script runs on the host | access needed |
+|---|---|---|
+| `uptime` | reads `/proc/uptime`, `/proc/loadavg`, `/proc/stat`, `/proc/cpuinfo` and `/etc/os-release`; `uname -r` and `date +%s` | none beyond a normal account |
+| `services` | `systemctl list-units --type=service --all` and `systemctl list-unit-files --type=service`, both read only | none |
+| `disk_usage` | `df -P -T -l -B1` and `df -P -i -l`, pseudo file systems left out | none |
+| `package_versions` | `rpm -q` with a fixed output format, once for each name | none |
+| `journal_summary` | `journalctl --no-pager -o json -p <priority>` with `--since`, `--until`, `-n <lines>`, optionally `-u <unit>`; the output goes through `awk`, which passes whole lines only, up to 3 MB | the group `systemd-journal` or `adm` |
+
+Caller scope: `hosts`, the host name. Not given and never needed: `sudo`, any group other than the journal group, any write, a shell, and any command other than the ones above.

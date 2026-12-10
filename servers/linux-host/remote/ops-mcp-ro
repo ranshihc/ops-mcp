@@ -1,0 +1,200 @@
+#!/bin/bash
+# ops-mcp-ro: the fixed, read-only entry of the ops-mcp linux-host server on a Linux host (RHEL 7, 8 or 9).
+#
+# sshd runs it for the dedicated account instead of any command or shell (authorized_keys "restrict,command=" or sshd
+# ForceCommand; see authorized_keys.example and sshd_config.example). The caller's request arrives only in
+# SSH_ORIGINAL_COMMAND: an operation id and its checked arguments. Nothing from the request is ever run as a command:
+#   - the whole request must be made of letters, digits and . _ : @ * + - and single spaces, up to 2100 characters
+#     (the longest honest request is 20 package names of 100 characters);
+#   - the operation id must be in the list below, with exactly the arguments it takes, each checked against its own pattern;
+#   - the commands are fixed, called by absolute path, with the checked values only as plain arguments (never eval,
+#     never a shell string), and every one runs under timeout;
+#   - file name expansion is off (set -f), so a "*" in a request stays a "*".
+# Anything else is refused with a reason code and nothing is run. The script writes no file and changes nothing.
+#
+# Reply: first line "OPS-MCP-RO 1 <op>", then data lines, then "END" (or "FAIL <code>"). A refusal is one line
+# "OPS-MCP-RO 1 ERROR <code>" and exit status 2. Messages of the commands themselves (stderr) are never passed on.
+# The script does not need root. The account must not be in wheel and must have no sudo rights; journal_summary reads the
+# system journal only if the account is in the group systemd-journal (or adm or wheel); without it the reply says so.
+set -u
+set -f
+umask 077
+export LC_ALL=C LANG=C TZ=UTC
+export PATH=/usr/bin:/bin
+
+readonly PROTOCOL=1
+readonly BIN_TIMEOUT=/usr/bin/timeout
+readonly BIN_SYSTEMCTL=/usr/bin/systemctl
+readonly BIN_JOURNALCTL=/usr/bin/journalctl
+readonly BIN_RPM=/usr/bin/rpm
+readonly BIN_DF=/usr/bin/df
+readonly BIN_AWK=/usr/bin/awk
+readonly BIN_UNAME=/usr/bin/uname
+readonly BIN_DATE=/usr/bin/date
+readonly BIN_ID=/usr/bin/id
+# the longest any one command may run, in seconds
+readonly RUN_SECONDS=20
+# the most bytes the journal output may have (whole lines only), the most lines of any list, and the longest request
+readonly JOURNAL_BYTES=3000000
+readonly LIST_LINES=5000
+readonly MAX_REQUEST=2100
+
+refuse() {
+  printf 'OPS-MCP-RO %s ERROR %s\n' "$PROTOCOL" "$1"
+  exit 2
+}
+header() { printf 'OPS-MCP-RO %s %s\n' "$PROTOCOL" "$1"; }
+finish_ok() { printf 'END\n'; exit 0; }
+finish_fail() { printf 'FAIL %s\n' "$1"; exit 3; }
+
+# a command that is not there on this host (an old or minimal system) is told apart from one that failed
+need() { [ -x "$1" ] || refuse not_available; }
+
+cmd="${SSH_ORIGINAL_COMMAND-}"
+[ -n "$cmd" ] || refuse no_command
+[ "${#cmd}" -le "$MAX_REQUEST" ] || refuse bad_request
+case "$cmd" in
+  *[!A-Za-z0-9\ ._:@*+-]*) refuse bad_request ;;
+  " "*|*" "|*"  "*) refuse bad_request ;;
+esac
+IFS=' ' read -r -a argv <<<"$cmd"
+op="${argv[0]}"
+argc="${#argv[@]}"
+
+re_name='^[A-Za-z0-9*][A-Za-z0-9@:._*-]{0,99}$'
+re_package='^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$'
+re_unit='^[A-Za-z0-9][A-Za-z0-9@:._-]{0,99}$'
+re_time='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$'
+re_count='^[0-9]{1,4}$'
+
+op_uptime() {
+  [ "$argc" -eq 1 ] || refuse bad_args
+  need "$BIN_UNAME"; need "$BIN_AWK"; need "$BIN_DATE"
+  header uptime
+  local up l1 l5 l15 boot cpus
+  read -r up _ </proc/uptime || finish_fail failed
+  read -r l1 l5 l15 _ </proc/loadavg || finish_fail failed
+  boot=$("$BIN_AWK" '$1 == "btime" { print $2 }' /proc/stat)
+  cpus=$("$BIN_AWK" '/^processor/ { n++ } END { print n + 0 }' /proc/cpuinfo)
+  printf 'up %s\n' "$up"
+  printf 'boot %s\n' "$boot"
+  printf 'now %s\n' "$("$BIN_DATE" +%s)"
+  printf 'load %s %s %s\n' "$l1" "$l5" "$l15"
+  printf 'cpus %s\n' "$cpus"
+  printf 'kernel %s\n' "$("$BIN_UNAME" -r)"
+  if [ -r /etc/os-release ]; then
+    "$BIN_AWK" -F= '$1 == "PRETTY_NAME" { v = $2; gsub(/^"|"$/, "", v); print "os " v }' /etc/os-release
+  fi
+  finish_ok
+}
+
+op_services() {
+  [ "$argc" -eq 3 ] || refuse bad_args
+  local state="${argv[1]}" name="${argv[2]}"
+  case "$state" in failed|active|inactive|all) ;; *) refuse bad_args ;; esac
+  if [ "$name" != "-" ]; then [[ "$name" =~ $re_name ]] || refuse bad_args; fi
+  need "$BIN_TIMEOUT"; need "$BIN_SYSTEMCTL"; need "$BIN_AWK"
+  header services
+  # (an empty array is expanded with the ${a[@]+...} form below: bash 4.2 on RHEL 7 fails on a plain empty expansion under set -u)
+  local pattern=()
+  [ "$name" = "-" ] || pattern=("$name")
+  # the units (name, load, active and sub state); counts of every active state are printed at the end
+  "$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_SYSTEMCTL" list-units --type=service --all --no-legend --no-pager --plain ${pattern[@]+"${pattern[@]}"} 2>/dev/null |
+    "$BIN_AWK" -v want="$state" -v max="$LIST_LINES" '
+      { i = 1; if ($1 == "\342\227\217" || $1 == "*") i = 2
+        u = $i; l = $(i + 1); a = $(i + 2); s = $(i + 3)
+        if (u !~ /\.service$/) next
+        total++; by[a]++
+        if (want == "all" || a == want) { shown++; if (shown <= max) printf "unit\t%s\t%s\t%s\t%s\n", u, l, a, s } }
+      END { printf "total\t%d\n", total; for (k in by) printf "state\t%s\t%d\n", k, by[k]; if (shown > max) printf "more\t%d\n", shown - max }'
+  local rc=("${PIPESTATUS[@]}")
+  case "${rc[0]}" in 0) ;; 124|137) finish_fail timeout ;; *) finish_fail failed ;; esac
+  [ "${rc[1]}" -eq 0 ] || finish_fail failed
+  # whether each unit file is enabled, disabled or static (a second, separate read): when it fails the counts above are still
+  # right, so the reply says what is missing (warn files_unavailable, or warn files_cut at the limit) and does not fail
+  "$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_SYSTEMCTL" list-unit-files --type=service --no-legend --no-pager --plain 2>/dev/null |
+    "$BIN_AWK" -v max="$LIST_LINES" '$1 ~ /\.service$/ { n++; if (n <= max) printf "file\t%s\t%s\n", $1, $2 } END { if (n > max) print "warn files_cut" }'
+  rc=("${PIPESTATUS[@]}")
+  if [ "${rc[0]}" -ne 0 ] || [ "${rc[1]}" -ne 0 ]; then printf 'warn files_unavailable\n'; fi
+  finish_ok
+}
+
+op_disk() {
+  [ "$argc" -eq 1 ] || refuse bad_args
+  need "$BIN_TIMEOUT"; need "$BIN_DF"; need "$BIN_AWK"
+  header disk
+  # local file systems only (-l): a network share that does not answer must not hold this read
+  local skip=(-x tmpfs -x devtmpfs -x squashfs -x efivarfs -x overlay -x ramfs)
+  "$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_DF" -P -T -l -B1 "${skip[@]}" 2>/dev/null |
+    "$BIN_AWK" -v max="$LIST_LINES" 'NR > 1 && NF >= 7 { m = $7; for (i = 8; i <= NF; i++) m = m " " $i; n++; if (n <= max) printf "fs\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, m } END { if (n > max) print "warn fs_cut" }'
+  local rc=("${PIPESTATUS[@]}")
+  case "${rc[0]}" in 0) ;; 124|137) finish_fail timeout ;; *) finish_fail failed ;; esac
+  [ "${rc[1]}" -eq 0 ] || finish_fail failed
+  # the inode use is a second read: when it fails the sizes above are still right, so the reply says what is missing
+  # (warn inode_unavailable, or warn inode_cut at the limit) and does not fail
+  "$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_DF" -P -i -l "${skip[@]}" 2>/dev/null |
+    "$BIN_AWK" -v max="$LIST_LINES" 'NR > 1 && NF >= 6 { m = $6; for (i = 7; i <= NF; i++) m = m " " $i; n++; if (n <= max) printf "inode\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, m } END { if (n > max) print "warn inode_cut" }'
+  rc=("${PIPESTATUS[@]}")
+  if [ "${rc[0]}" -ne 0 ] || [ "${rc[1]}" -ne 0 ]; then printf 'warn inode_unavailable\n'; fi
+  finish_ok
+}
+
+op_packages() {
+  [ "$argc" -ge 2 ] && [ "$argc" -le 21 ] || refuse bad_args
+  local n
+  for n in "${argv[@]:1}"; do [[ "$n" =~ $re_package ]] || refuse bad_args; done
+  need "$BIN_TIMEOUT"; need "$BIN_RPM"; need "$BIN_AWK"
+  header packages
+  local out rc
+  for n in "${argv[@]:1}"; do
+    out=$("$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_RPM" -q --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{INSTALLTIME}\n' -- "$n" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      printf '%s\n' "$out" | "$BIN_AWK" -F'\t' 'NF >= 4 { printf "pkg\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }'
+    elif [ "$rc" -eq 1 ]; then
+      printf 'missing\t%s\n' "$n"
+    else
+      finish_fail failed
+    fi
+  done
+  finish_ok
+}
+
+op_journal() {
+  [ "$argc" -eq 6 ] || refuse bad_args
+  local prio="${argv[1]}" unit="${argv[2]}" since="${argv[3]}" until_="${argv[4]}" lines="${argv[5]}"
+  case "$prio" in 0|1|2|3|4|5|6) ;; *) refuse bad_args ;; esac
+  if [ "$unit" != "-" ]; then [[ "$unit" =~ $re_unit ]] || refuse bad_args; fi
+  [[ "$since" =~ $re_time ]] || refuse bad_args
+  [[ "$until_" =~ $re_time ]] || refuse bad_args
+  [[ "$lines" =~ $re_count ]] || refuse bad_args
+  [ "$lines" -ge 1 ] && [ "$lines" -le 2000 ] || refuse bad_args
+  need "$BIN_TIMEOUT"; need "$BIN_JOURNALCTL"; need "$BIN_AWK"; need "$BIN_ID"
+  header journal
+  # without one of these groups journalctl shows the account's own entries only and still succeeds
+  case " $("$BIN_ID" -Gn 2>/dev/null) " in
+    *" systemd-journal "*|*" adm "*|*" wheel "*) ;;
+    *) printf 'warn journal_group_missing\n' ;;
+  esac
+  local unit_args=()
+  [ "$unit" = "-" ] || unit_args=(-u "$unit")
+  # the times are UTC (TZ=UTC above); newest first; at most $lines entries. awk passes whole lines only, up to $JOURNAL_BYTES bytes
+  # (the C locale: length counts bytes), and reads to the end of the output, so journalctl is never ended by a closed pipe and the
+  # cut is known for sure: warn output_cut, on a line of its own, when a line did not fit (older entries were not passed on)
+  "$BIN_TIMEOUT" -k 2 "$RUN_SECONDS" "$BIN_JOURNALCTL" --no-pager -q -o json -p "$prio" ${unit_args[@]+"${unit_args[@]}"} \
+    --since "${since/T/ }" --until "${until_/T/ }" -n "$lines" -r 2>/dev/null |
+    "$BIN_AWK" -v max="$JOURNAL_BYTES" '{ n = length($0) + 1; if (cut || b + n > max) { cut = 1; next } b += n; print } END { if (cut) print "warn output_cut" }'
+  local rc=("${PIPESTATUS[@]}")
+  case "${rc[0]}" in 0) ;; 124|137) finish_fail timeout ;; *) finish_fail failed ;; esac
+  [ "${rc[1]}" -eq 0 ] || finish_fail failed
+  finish_ok
+}
+
+case "$op" in
+  uptime) op_uptime ;;
+  services) op_services ;;
+  disk) op_disk ;;
+  packages) op_packages ;;
+  journal) op_journal ;;
+  *) refuse unknown_op ;;
+esac

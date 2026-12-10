@@ -234,3 +234,31 @@ search 是讀取。point in time 是這些請求在叢集上建立的唯一狀�
 | `cluster_health` | `GET /v3/clusters` 帶 `name`，再 `GET /v3/nodes` 帶 `clusterId`、`limit` 與 `marker` | 叢集名稱 |
 
 不給、也不需要：任何寫入、任何 token 或認證物件，以及三個集合以外的任何路徑。
+
+<a id="linux-host"></a>
+## linux-host
+
+<a id="linux-host-account"></a>
+### 每台主機上的帳號
+
+- 一個專用的本機帳號（範例叫 `opsmcp`）：不在 `wheel`、沒有 `sudo` 規則、不能用密碼登入，家目錄與 `~/.ssh` 屬於 root 且帳號不能寫，沒有 `.bashrc` 或其他登入腳本。沒有別的東西用它執行。
+- 它的 `authorized_keys` 裡一行，見 `servers/linux-host/remote/authorized_keys.example`：`restrict,command="/usr/local/libexec/ops-mcp-ro"`，加上 `from=` 填本服務的位址。`restrict` 關掉 pty、轉送、agent、X11 與 `~/.ssh/rc`；`command=` 讓 sshd 只執行那支腳本，用戶端的要求只以 `SSH_ORIGINAL_COMMAND` 提供給它。`servers/linux-host/remote/sshd_config.example` 的 `Match User` 區塊在伺服器端再設一次同樣的限制；它把 TCP 轉送與轉送到 Unix socket 分開關掉（OpenSSH 裡是兩個開關，第二個從 OpenSSH 6.7 起有）。用 `sshd -T -C user=opsmcp,host=localhost,addr=192.0.2.1` 檢查該帳號的有效設定：`allowtcpforwarding` 與 `allowstreamlocalforwarding` 都必須是 `no`。
+- 腳本 `servers/linux-host/remote/ops-mcp-ro` 複製成 `/usr/local/libexec/ops-mcp-ro`（擁有者 root，權限 `0755`）。部署時記下它的 `sha256sum`，每次異動後比對。本 repo 有一個測試把這個檔案原封不動拿去對真正的 sshd 跑。
+- 要用 `journal_summary`，帳號必須能讀系統 journal：把它放進 `systemd-journal`（或 `adm`）群組。那是它唯一的群組。沒有的話，該 tool 回 `partial` 並說明 `journalGroupMissing`。
+- 本服務的私鑰（`ssh.keyFile` 指定的檔案，建議 ed25519）只屬於這個服務；給每台主機的只有公鑰。主機金鑰指紋（`hostKeys`）要從主機本機取得，例如用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`。
+- 連到一台主機只需要它的 SSH 連接埠，來源是本服務的位址。
+
+<a id="linux-host-tools"></a>
+### 各 tool
+
+每個要求都是一次 SSH `exec`，內容是固定的要求格式。主機上的腳本接著只執行下列命令，用絕對路徑、有時間上限，而且不寫任何東西。
+
+| tool | 腳本在主機上執行什麼 | 需要的權限 |
+|---|---|---|
+| `uptime` | 讀 `/proc/uptime`、`/proc/loadavg`、`/proc/stat`、`/proc/cpuinfo` 與 `/etc/os-release`；`uname -r` 與 `date +%s` | 一般帳號即可 |
+| `services` | `systemctl list-units --type=service --all` 與 `systemctl list-unit-files --type=service`，都是唯讀 | 不需要 |
+| `disk_usage` | `df -P -T -l -B1` 與 `df -P -i -l`，不含虛擬檔案系統 | 不需要 |
+| `package_versions` | 固定輸出格式的 `rpm -q`，每個名稱一次 | 不需要 |
+| `journal_summary` | `journalctl --no-pager -o json -p <priority>`，加上 `--since`、`--until`、`-n <lines>`，可選 `-u <unit>`；輸出經過 `awk`，只放行完整的行、最多 3 MB | `systemd-journal` 或 `adm` 群組 |
+
+呼叫端範圍：`hosts`，也就是主機名稱。不給、也不需要：`sudo`、journal 群組以外的任何群組、任何寫入、shell，以及上面以外的任何命令。

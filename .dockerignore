@@ -11,6 +11,7 @@
 !servers/elastic-logs/src/**
 !servers/kubernetes/src/**
 !servers/rancher/src/**
+!servers/linux-host/src/**
 !pyproject.toml
 !uv.lock
 !.python-version

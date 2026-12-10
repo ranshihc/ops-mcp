@@ -1,0 +1,20 @@
+# A second line of defence in sshd_config (RHEL 7, 8 and 9): the same limits for the account, set on the server side, so they hold
+# even if someone edits authorized_keys. Put it at the end of /etc/ssh/sshd_config (a Match block runs to the end of the file or
+# the next Match), check with `sshd -t`, then reload sshd. Every keyword here exists in the OpenSSH of RHEL 7.4 (7.4) and later.
+# TCP forwarding and forwarding to Unix sockets are two switches in OpenSSH: both are turned off here (AllowStreamLocalForwarding
+# comes with OpenSSH 6.7, so a host older than that keeps to the authorized_keys line until it is updated). PermitUserRC (newer
+# than 7.4) is left out: `restrict` in authorized_keys turns off ~/.ssh/rc, and the account's home is not writable by the account
+# anyway. PermitUserEnvironment cannot be set inside a Match block; keep it at its default (no) in the main part of the file.
+# Check the result for the account with: sshd -T -C user=opsmcp,host=localhost,addr=192.0.2.1
+Match User opsmcp
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    ChallengeResponseAuthentication no
+    ForceCommand /usr/local/libexec/ops-mcp-ro
+    PermitTTY no
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+    GatewayPorts no

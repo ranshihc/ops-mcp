@@ -110,6 +110,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `rancher` is started the same way, with the API token file (`/run/secrets/ops-mcp-rancher-token`, as in its `config.example.json`). It reaches Rancher only over HTTPS; a private CA is given with `NODE_EXTRA_CA_CERTS`.
 
+- `linux-host` is started the same way, with the SSH private key file (`/run/secrets/ops-mcp-ssh-key`, as in its `config.example.json`; add `passphraseFile` if the key has a passphrase). It needs a network path to the SSH port of each host and nothing else. Prepare each host first as described in [accounts-and-permissions](accounts-and-permissions.md#linux-host): the account, the script, the `authorized_keys` line with `from=` set to the address of this container's host (the address the hosts see), and the host key fingerprints in the configuration. The files for the host are in `servers/linux-host/remote/` and are not part of the image.
+
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host
 

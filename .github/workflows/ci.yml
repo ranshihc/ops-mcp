@@ -51,6 +51,26 @@ jobs:
           PGTEST_ADMIN_USER: postgres
           PGTEST_ADMIN_PASSWORD: ci-only-not-secret
 
+  # the linux-host script behind a real OpenSSH server, in a throwaway container (the test makes an account and puts stubs in /usr/bin)
+  sshd:
+    runs-on: ubuntu-24.04
+    env:
+      NODE_IMAGE: node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts
+      - name: run the sshd acceptance test in a container
+        run: |
+          docker run --rm -e OPS_MCP_SSHD_TEST=1 -v "$PWD:/src:ro" "$NODE_IMAGE" sh -c '
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server openssh-client passwd procps >/dev/null &&
+            mkdir -p /run/sshd /work && cp -r /src/. /work/ && cd /work &&
+            node --test servers/linux-host/tests/sshd.test.ts'
+
   # the prometheus-metrics questions asked of a real Prometheus loaded with the synthetic samples of the fake
   prometheus:
     runs-on: ubuntu-24.04
@@ -128,7 +148,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        server: [inventory-sql, prometheus-metrics, vmware-vcenter, nutanix-prism, hpe-ilo, windows-ad, elastic-logs, kubernetes, rancher]
+        server: [inventory-sql, prometheus-metrics, vmware-vcenter, nutanix-prism, hpe-ilo, windows-ad, elastic-logs, kubernetes, rancher, linux-host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
