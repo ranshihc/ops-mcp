@@ -1,0 +1,69 @@
+# Read-only rights for the ops-mcp kubernetes server (an example: adjust names, and apply it with a cluster admin account).
+#
+# What it grants: get and list on pods, pods/log, deployments, events and nodes, and on the metrics API for pods and nodes.
+# What it does not grant, on purpose: secrets, configmaps, any create/update/patch/delete, pods/exec, pods/attach,
+# pods/portforward, pods/proxy, services/proxy, and any wildcard. The server's own code never calls them either; the rights
+# are the first guard, the program is the second.
+#
+# Every rule is kept on one line in the form { apiGroups, resources, verbs } because a test of this repository reads the file
+# line by line and fails if a rule names a resource or verb outside the list above.
+#
+# To limit the account to some namespaces, replace the ClusterRoleBinding by one RoleBinding per namespace (kind: RoleBinding,
+# roleRef to the ClusterRole below, namespace: <that namespace>) and keep a separate ClusterRoleBinding to "ops-mcp-read-nodes"
+# for the cluster-wide objects (nodes and node metrics). The server config must grant the same namespaces to the callers.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ops-mcp
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-mcp-reader
+  namespace: ops-mcp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ops-mcp-read
+rules:
+  - { apiGroups: [""], resources: ["pods", "pods/log", "events"], verbs: ["get", "list"] }
+  - { apiGroups: ["apps"], resources: ["deployments"], verbs: ["get", "list"] }
+  - { apiGroups: ["metrics.k8s.io"], resources: ["pods"], verbs: ["get", "list"] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ops-mcp-read-nodes
+rules:
+  - { apiGroups: [""], resources: ["nodes"], verbs: ["get", "list"] }
+  - { apiGroups: ["metrics.k8s.io"], resources: ["nodes"], verbs: ["get", "list"] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ops-mcp-read
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ops-mcp-read }
+subjects:
+  - { kind: ServiceAccount, name: ops-mcp-reader, namespace: ops-mcp }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ops-mcp-read-nodes
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: ops-mcp-read-nodes }
+subjects:
+  - { kind: ServiceAccount, name: ops-mcp-reader, namespace: ops-mcp }
+---
+# Token for the server. Kubernetes 1.24 and later do not create one for a service account by itself. Either create a
+# long-lived token Secret like this one and put the value of its "token" key in the file named by clusters.<name>.tokenFile
+# (the server reads that file again for every call), or issue short-lived tokens with `kubectl create token ops-mcp-reader
+# -n ops-mcp --duration=...` and refresh the file before each one expires.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ops-mcp-reader-token
+  namespace: ops-mcp
+  annotations:
+    kubernetes.io/service-account.name: ops-mcp-reader
+type: kubernetes.io/service-account-token

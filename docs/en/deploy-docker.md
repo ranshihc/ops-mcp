@@ -106,6 +106,10 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `elastic-logs` is started the same way, with the API key file (`/run/secrets/ops-mcp-elastic-api-key`, as in its `config.example.json`) or a user name and password file pair. It reaches the cluster only over HTTPS; the cluster certificate must carry the host name used in `elastic.url`, and a private CA is given with `NODE_EXTRA_CA_CERTS`. Map the fields of `logon.windows` and `logon.linux` to your own indices before the first start: the defaults are the Elastic Common Schema and Winlogbeat names.
 
+- `kubernetes` is started the same way, with the service account token file (`/run/secrets/ops-mcp-k8s-prod-token`) and the CA file of the API server (`/run/secrets/ops-mcp-k8s-prod-ca`), as in its `config.example.json`. Create the account and its rights first from `servers/kubernetes/rbac/read-only.yaml` (adjust it and apply it with a cluster administrator account). It reaches the API server only over HTTPS; the certificate must carry the name used in `clusters.<name>.server`, or set `tlsServerName`. A long-lived token Secret and a short-lived token that is refreshed in the file both work, because the file is read for every call.
+
+- `rancher` is started the same way, with the API token file (`/run/secrets/ops-mcp-rancher-token`, as in its `config.example.json`). It reaches Rancher only over HTTPS; a private CA is given with `NODE_EXTRA_CA_CERTS`.
+
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host
 

@@ -7,7 +7,7 @@ Read-only [MCP](https://modelcontextprotocol.io) servers for infrastructure oper
 <a id="status"></a>
 ## Status
 
-Work in progress. Available so far: the shared libraries (TypeScript and Python) and six servers:
+Work in progress. Available so far: the shared libraries (TypeScript and Python) and nine servers:
 
 | server | source | tools |
 |---|---|---|
@@ -18,8 +18,10 @@ Work in progress. Available so far: the shared libraries (TypeScript and Python)
 | `hpe-ilo` | HPE iLO (Redfish) | `iml_events`, `roster_events`, `server_health`, `power_state`, `hardware_inventory` |
 | `windows-ad` | Active Directory (LDAP over TLS) | `account_status`, `account_search`, `group_members`, `domain_controllers` |
 | `elastic-logs` | Elasticsearch (Windows logon, Security, System and Application events; Linux system logs and sshd lines; ESXi syslog) | `logons_by_account`, `logons_by_host`, `host_events`, `vmotion_events`, `account_events` |
+| `kubernetes` | Kubernetes API | `list_pods`, `pod_detail`, `pod_logs_tail`, `deployments`, `events`, `node_status`, `resource_usage` |
+| `rancher` | Rancher (v3 API) | `clusters`, `projects`, `nodes`, `cluster_health` |
 
-Planned: `kubernetes`, `rancher`, `linux-host`, `windows-host`. No release has been published yet.
+Planned: `linux-host`, `windows-host`. No release has been published yet.
 
 <a id="how-it-works"></a>
 ## How it works

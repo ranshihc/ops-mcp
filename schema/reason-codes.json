@@ -1,6 +1,6 @@
 {
   "$comment": "Reason codes by status (result.reason.code). Every code a server returns is listed here; shared/tests/codes.test.ts checks the TypeScript and Python sources against this list in both directions; shared-py/tests/test_codes.py checks the Python sources.",
-  "invalid_param": ["invalid_type", "invalid_text", "invalid_name", "invalid_enum", "out_of_range", "invalid_window", "window_too_long", "window_too_short", "invalid_filter", "too_many_filters", "unknown_field", "unknown_view", "unknown_relation", "invalid_target", "invalid_threshold", "layer_required", "cursor_invalid", "cursor_expired", "cursor_mismatch", "domain_required"],
+  "invalid_param": ["invalid_type", "invalid_text", "invalid_name", "invalid_enum", "out_of_range", "invalid_window", "window_too_long", "window_too_short", "invalid_filter", "too_many_filters", "unknown_field", "unknown_view", "unknown_relation", "invalid_target", "invalid_threshold", "layer_required", "cursor_invalid", "cursor_expired", "cursor_mismatch", "domain_required", "container_required"],
   "denied": ["tool_not_granted", "scope_not_granted"],
   "unsupported": ["no_matching_fields", "metric_not_in_layer"],
   "not_found": ["not_in_inventory", "not_in_history", "no_relation", "unknown_target", "no_data", "account_not_found", "group_not_found"],

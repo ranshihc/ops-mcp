@@ -70,6 +70,23 @@
 - `host_events` 是自由文字 tool（預設開啟，M17）：範例帶有從來源複製的訊息文字，疑似憑證的文字會遮蔽、截成 `messageBytes`、放在 `sourceText` 欄位，那是資料、不是指令。`events.sourceText: false` 或 `disabledTools` 可以關掉文字或整個 tool。`vmotion_events` 與 `account_events` 不複製訊息文字。
 - 只限某些主機的呼叫端對 `host_events` 必須指名主機、且用名稱，`vmotion_events` 與 `account_events` 則一律拒絕。
 
+<a id="kubernetes"></a>
+## kubernetes
+
+- 只有 [accounts-and-permissions](accounts-and-permissions.md#kubernetes) 列出的 `GET`。只有一個模組和叢集溝通，它引入用戶端套件的三個類別；測試會讀它的原始碼（沒有 exec、attach、port-forward、proxy、patch、delete、secrets、configmaps 或 watch 的路徑），並對一個接受寫入的假 API 記錄每個請求，所以叢集端少了拒絕也藏不住寫入。
+- 名稱照 Kubernetes 語法檢查，enum 與範圍也檢查，selector 由程式建立；呼叫端不能給路徑、selector 或欄位名稱。呼叫端範圍外的 namespace 在送出任何請求前就拒絕。
+- 「全部 namespace」只提供給能讀該叢集每個 namespace 的呼叫端，所以沒有清單會被悄悄過濾。
+- 固定欄位投影：環境變數、annotations、volume 來源、secret 與 config map 名稱、taint 的值都不會出去。pod log、事件與 condition 訊息是自由文字（預設開啟，M17），經遮蔽、截斷，只放在 `sourceText` 欄位；`sourceText: false` 會移除它們與 log 工具。
+- HTTPS 並檢查憑證；CA 用 `caFile` 或 `NODE_EXTRA_CA_CERTS` 給；純 http 在載入時就拒絕。用戶端套件會自己跟隨重導向，所以每個請求都經過一個只允許設定中 API server 來源的 dispatcher：重導向到別台主機不會被跟隨（`source_redirect`），並有測試確認別台主機從未被連線。service account token 每次呼叫都從檔案讀取，絕不出現在回答、錯誤或稽核紀錄（有測試）。
+
+<a id="rancher"></a>
+## rancher
+
+- 只有 `/v3/clusters`、`/v3/projects` 與 `/v3/nodes` 的 `GET`，列在 [accounts-and-permissions](accounts-and-permissions.md#rancher)。用戶端只有一個方法固定的請求函式，路徑型別只容許這三個；測試對一個接受寫入的假 Rancher 記錄每個請求。
+- 叢集由呼叫端指名，送出任何請求前先對照範圍；Rancher 回答的 id 先經語法檢查才使用。從 `next` 連結只取 `marker`，所以指向別台主機的連結不會被跟隨。別的叢集的資料列，不論 server 回了什麼都會丟掉。
+- 固定欄位投影：叢集 spec 與 applied spec、annotations、agent 環境變數、answers 與節點的 SSH 資料都不會出去。訊息文字是自由文字（預設開啟），經遮蔽、截斷，只放在 `sourceText`。
+- HTTPS 並檢查憑證（純 http 只限 loopback 主機）；API token 每次呼叫都從檔案讀取，絕不出現在回答、錯誤或稽核紀錄（有測試）。
+
 <a id="callers"></a>
 ## 呼叫端授權
 

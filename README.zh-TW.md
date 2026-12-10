@@ -7,7 +7,7 @@
 <a id="status"></a>
 ## 目前狀態
 
-開發中。目前已有共用程式庫（TypeScript 與 Python）與六個 server：
+開發中。目前已有共用程式庫（TypeScript 與 Python）與九個 server：
 
 | server | 來源 | tool |
 |---|---|---|
@@ -18,8 +18,10 @@
 | `hpe-ilo` | HPE iLO（Redfish） | `iml_events`、`roster_events`、`server_health`、`power_state`、`hardware_inventory` |
 | `windows-ad` | Active Directory（LDAP over TLS） | `account_status`、`account_search`、`group_members`、`domain_controllers` |
 | `elastic-logs` | Elasticsearch（Windows 登入、Security、System 與 Application 事件；Linux 系統日誌與 sshd 紀錄；ESXi syslog） | `logons_by_account`、`logons_by_host`、`host_events`、`vmotion_events`、`account_events` |
+| `kubernetes` | Kubernetes API | `list_pods`、`pod_detail`、`pod_logs_tail`、`deployments`、`events`、`node_status`、`resource_usage` |
+| `rancher` | Rancher（v3 API） | `clusters`、`projects`、`nodes`、`cluster_health` |
 
-規劃中：`kubernetes`、`rancher`、`linux-host`、`windows-host`。目前還沒有發布任何版本。
+規劃中：`linux-host`、`windows-host`。目前還沒有發布任何版本。
 
 <a id="how-it-works"></a>
 ## 運作方式

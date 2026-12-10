@@ -183,3 +183,54 @@ Not given and never needed: any group membership, any write, reset or unlock rig
 | `account_events` | `POST /<index>/_search`: one aggregation over the Security events of the account (a count, examples, reasons and origins per kind) and a count of the hosts that sent any Security record | `logsources` (`windows`); `hosts` must be `*` |
 
 Search is a read. A point in time is the only state these requests create on the cluster: it is kept at most `pitKeepAlive` between pages, closed when the call ends and expires by itself otherwise. Not given and never needed: any cluster privilege and any privilege that writes, deletes or manages an index.
+
+<a id="kubernetes"></a>
+## kubernetes
+
+<a id="kubernetes-account"></a>
+### Service account
+
+- A service account with **only** `get` and `list` on: `pods`, `pods/log`, `events` and `nodes` (core API), `deployments` (`apps`), and `pods` and `nodes` of `metrics.k8s.io`. The example `servers/kubernetes/rbac/read-only.yaml` is exactly this, and a test of this repository fails if it names anything else.
+- Do not grant `secrets`, `configmaps`, any write verb, `pods/exec`, `pods/attach`, `pods/portforward`, any `proxy` subresource or a wildcard. The server has no code that calls them, but the account should not be able to.
+- Put the service account token in a file named by `clusters.<name>.tokenFile`. The server reads the file again for every call, so a rotated token is used without a restart. Reaching the API server needs only its HTTPS port (usually 6443).
+- A deployer who binds the namespace role per namespace must still bind the node role for the cluster: `node_status` and `resource_usage` of nodes answer `source_permission_denied` without it. Grant the same namespaces to the callers in the server configuration.
+
+<a id="kubernetes-tools"></a>
+### Per tool
+
+Every request is a `GET` with the service account token; no watch, no write. Names and selectors are built by the program from checked values.
+
+| tool | requests | caller scope |
+|---|---|---|
+| `list_pods` | `GET /api/v1/namespaces/<namespace>/pods` (or `GET /api/v1/pods` for a caller who may read every namespace) with `limit`, `continue`, and optionally `fieldSelector=status.phase=<phase>` and `labelSelector=<key>=<value>` | `namespaces` |
+| `pod_detail` | `GET /api/v1/namespaces/<namespace>/pods/<pod>` | `namespaces` |
+| `pod_logs_tail` | `GET /api/v1/namespaces/<namespace>/pods/<pod>` (to check the containers), then `GET /api/v1/namespaces/<namespace>/pods/<pod>/log` with `container`, `tailLines`, `limitBytes`, `previous` | `namespaces` |
+| `deployments` | `GET /apis/apps/v1/namespaces/<namespace>/deployments` (or `GET /apis/apps/v1/deployments`) with `limit`, `continue`, optionally `labelSelector` | `namespaces` |
+| `events` | `GET /api/v1/namespaces/<namespace>/events` (or `GET /api/v1/events`) with `limit`, `continue`, optionally `fieldSelector` on `type` and `involvedObject.name` | `namespaces` |
+| `node_status` | `GET /api/v1/nodes` with `limit`, `continue`, optionally `fieldSelector=metadata.name=<node>` | `clusters` |
+| `resource_usage` | for nodes: `GET /apis/metrics.k8s.io/v1beta1/nodes` and `GET /api/v1/nodes` (allocatable); for pods: `GET /apis/metrics.k8s.io/v1beta1/namespaces/<namespace>/pods` (or `GET /apis/metrics.k8s.io/v1beta1/pods`) | `clusters` for nodes, `namespaces` for pods |
+
+Not given and never needed: any write, any `exec`, `attach`, `portforward` or `proxy`, `secrets`, `configmaps`, and any request other than the `GET`s above.
+
+<a id="rancher"></a>
+## rancher
+
+<a id="rancher-account"></a>
+### Rancher user and token
+
+- A Rancher user that can only view: no administrator role, and no owner or member role on any cluster. The rights needed are reading cluster, project and node objects of the clusters to be shown. The names of the built-in roles differ between Rancher versions: at acceptance, check that the account can list clusters, projects and nodes and can do nothing else.
+- Create an API token for that user and put it in a file named by `rancher.tokenFile`. The server reads the file again for every call. Reaching Rancher needs only its HTTPS port.
+
+<a id="rancher-tools"></a>
+### Per tool
+
+Every request is a `GET` with the API token as a Bearer header; the client has one request function with a fixed method and three collections.
+
+| tool | requests | caller scope (`clusters`) |
+|---|---|---|
+| `clusters` | `GET /v3/clusters` with `limit` and `marker`, page by page | the cluster name; clusters outside the scope are left out |
+| `projects` | `GET /v3/clusters` with `name`, then `GET /v3/projects` with `clusterId`, `limit` and `marker` | the cluster name |
+| `nodes` | `GET /v3/clusters` with `name`, then `GET /v3/nodes` with `clusterId`, `limit` and `marker` | the cluster name |
+| `cluster_health` | `GET /v3/clusters` with `name`, then `GET /v3/nodes` with `clusterId`, `limit` and `marker` | the cluster name |
+
+Not given and never needed: any write, any token or credential object, and any path other than the three collections.
