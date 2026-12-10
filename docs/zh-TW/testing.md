@@ -77,6 +77,15 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 
 `servers/rancher/tests/fake-rancher.ts` 對 Rancher v3 API 做同樣的事：依 `name` 與 `clusterId` 篩選，用 `limit` 與 `marker` 分頁，並且可以重複同一頁、回不是集合的東西、省略 marker 或讓第二頁失敗。它的物件帶有含認證的欄位（applied spec、annotations、agent 環境變數、節點 SSH 資料），這些絕不能回來。
 
+<a id="fake-host"></a>
+## 假主機與真正的 sshd
+
+`servers/linux-host/tests/fake-host.ts` 是一個小型 SSH server（同一個函式庫，用 server 模式），模擬「強制命令」的主機：只收公開金鑰、`exec` 由測試回答，並拒絕 shell、pty、subsystem、X11、agent 與每一種轉送要求。它記錄每一次連線嘗試、登入與要求，所以測試能檢查：到得了的只有固定的要求格式、主機金鑰不對時在登入之前就全部停止、主機拒絕金鑰或連不上或卡住時只損失它自己的那一列。批次、並行上限、cursor 與留給組裝回答的時間都在這裡測。
+
+`servers/linux-host/tests/remote.test.ts` 直接跑主機腳本本身，它會呼叫的命令換成記錄用的替身。它試各種攻擊形式的要求（串接與替換的命令、用選項取代值、過長與奇怪字元），檢查沒有任何命令被執行、允許的命令的引數剛好就是固定的那些、萬用字元展開是關的、沒有寫任何檔案。它需要 GNU bash。
+
+`servers/linux-host/tests/sshd.test.ts` 是對真正 OpenSSH server 的驗收測試。只有設了 `OPS_MCP_SSHD_TEST=1`、在 Linux 上以 root 執行、而且有 `sshd`、`ssh` 與 `useradd` 時才會跑，所以要用用完即丟的容器（本 repo 的驗收就是這樣離線跑的）。它建立帳號、把腳本原封不動裝到真正的路徑、啟動兩個 sshd（一個在寬鬆的全域設定下只靠 `restrict,command=` 那一行，一個只有 `Match User` 區塊），再從外面試：被拒絕的要求、sftp 與 scp、pty、`-W`、`-R`、往返 Unix socket 的轉送（主機端有個小 server 回 "hello"，所以能分辨轉送有效還是壞掉）、X11、`~/.ssh/rc`、agent 與環境變數、wheel 與 `sudo`；也用 `sshd -T` 讀該帳號的有效設定，確認兩種轉送都關著。一行沒有 `restrict` 的對照金鑰必須拿得到轉送與 `~/.ssh/rc`，證明同樣的檢查是會失敗的。最後經真正的 sshd 跑五個 tool，包含主機金鑰指紋不對的情況。
+
 <a id="data"></a>
 ## 測試資料
 

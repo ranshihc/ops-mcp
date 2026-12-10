@@ -77,6 +77,15 @@ vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's e
 
 `servers/rancher/tests/fake-rancher.ts` is the same for the Rancher v3 API: it filters by `name` and `clusterId`, pages with `limit` and `marker`, and can repeat a page, answer something that is not a collection, leave out the marker or fail the second page. Its objects carry credential-bearing fields (applied spec, annotations, agent environment, node SSH details) that must never come back.
 
+<a id="fake-host"></a>
+## Fake host and a real sshd
+
+`servers/linux-host/tests/fake-host.ts` is a small SSH server (the same library, in server mode) that models a host with a forced command: public key only, an `exec` answered by the test, and a refusal of shell, pty, subsystem, X11, agent and every forwarding request. It records every connection attempt, login and request, so the tests check that only the fixed request forms arrive, that a wrong host key stops everything before the login, and that a host which refuses the key, is down or stalls costs only its own row. Batches, the concurrency limit, cursors and the time kept back for the answer are tested here.
+
+`servers/linux-host/tests/remote.test.ts` runs the host script itself, with the commands it would call replaced by recording stubs. It tries every shape of attack on a request (chained and substituted commands, options in place of values, long and odd characters) and checks that no command ran, that the arguments of the allowed ones are exactly the fixed ones, that globbing is off, and that no file is written. It needs GNU bash.
+
+`servers/linux-host/tests/sshd.test.ts` is the acceptance test on a real OpenSSH server. It runs only when `OPS_MCP_SSHD_TEST=1` is set, as root on Linux with `sshd`, `ssh` and `useradd` present, so use a throwaway container (the acceptance run of this repository does it that way, offline). It creates the account, installs the script unchanged at its real path, starts two sshd instances (one with the `restrict,command=` line under a generous global configuration, one with the `Match User` block alone) and tries from outside: refused requests, sftp and scp, pty, `-W`, `-R`, forwarding to and from Unix sockets (a small server on the host side says "hello", so a working forward is told apart from a broken one), X11, `~/.ssh/rc`, agent and environment variables, wheel and `sudo`; it also reads the effective settings of the account with `sshd -T` and checks that both kinds of forwarding are off. A control line without `restrict` must get forwarding and `~/.ssh/rc`, so the same checks are shown to be able to fail. Then it runs the five tools through the real sshd, including a wrong host key fingerprint.
+
 <a id="data"></a>
 ## Test data
 

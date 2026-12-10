@@ -1,0 +1,12 @@
+# One line of ~opsmcp/.ssh/authorized_keys on a host. Replace the address and the key with your own.
+#
+#   restrict   turns off everything but the command below: no pty, no port forwarding (local, remote, tunnel), no agent
+#              or X11 forwarding, no ~/.ssh/rc. (OpenSSH 7.2 and newer, so RHEL 7.4 and later; see the README for older sshd.)
+#   command=   sshd runs this script for every login, whatever the client asks for. The client's request is only the text
+#              in SSH_ORIGINAL_COMMAND, which the script checks (nothing else is ever run).
+#   from=      the address of the ops-mcp service; a login from anywhere else is refused.
+#
+# Install the script as root-owned and not writable: /usr/local/libexec/ops-mcp-ro, mode 0755. The account's home directory,
+# ~/.ssh and this file must be owned by root and not writable by the account (sshd checks this too), and the account must
+# have no sudo rights, no wheel membership and no ~/.bashrc or ~/.profile of its own.
+restrict,command="/usr/local/libexec/ops-mcp-ro",from="192.0.2.10" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample ops-mcp

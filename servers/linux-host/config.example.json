@@ -1,0 +1,39 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "hosts": ["*"] } },
+      { "name": "web-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["uptime", "services", "disk_usage"], "scopes": { "hosts": ["web-*"] } }
+    ]
+  },
+  "ssh": {
+    "username": "opsmcp",
+    "keyFile": "/run/secrets/ops-mcp-ssh-key",
+    "connectTimeoutMs": 10000,
+    "commandTimeoutMs": 30000,
+    "maxOutputBytes": 4000000
+  },
+  "hosts": {
+    "web-01": { "address": "web-01.example.local", "description": "example web server", "hostKeys": ["SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] },
+    "web-02": { "address": "192.0.2.12", "port": 22, "hostKeys": ["SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"] },
+    "db-01": { "address": "db-01.example.local", "hostKeys": ["SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "SHA256:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"] }
+  },
+  "groups": {
+    "web": ["web-01", "web-02"],
+    "all": ["web-01", "web-02", "db-01"]
+  },
+  "maxBatchTargets": 50,
+  "concurrency": 50,
+  "maxRows": 100,
+  "journalMaxDays": 7,
+  "journalMaxLines": 1000,
+  "journalSamples": 5,
+  "sourceText": true,
+  "messageBytes": 300,
+  "toolTimeoutMs": 60000
+}

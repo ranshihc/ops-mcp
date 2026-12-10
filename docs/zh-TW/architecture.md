@@ -20,7 +20,7 @@
 ## 授權
 
 - `tools`：呼叫端可以列出與呼叫的 tool 名稱（`*` 表示全部）。沒有授權的 tool 連列都不列；硬要呼叫會得到 `denied`／`tool_not_granted`。
-- `scopes`：依種類列出資料範圍，用 glob 樣式（只有 `*` 一種萬用字元，不分大小寫）。沒列的種類就是沒有權限。各 server 自己說明種類：`inventory-sql` 用 `views`，`prometheus-metrics` 用 `targets`，`vmware-vcenter` 與 `nutanix-prism` 用 `clusters`，`hpe-ilo` 用 `targets`（iLO 名稱），`windows-ad` 用 `ous`（命名的組織單位），`elastic-logs` 用 `logsources`（`windows`、`linux`）與 `hosts`，`kubernetes` 用 `namespaces`（`<cluster>/<namespace>`）與 `clusters`，`rancher` 用 `clusters`（叢集名稱）。
+- `scopes`：依種類列出資料範圍，用 glob 樣式（只有 `*` 一種萬用字元，不分大小寫）。沒列的種類就是沒有權限。各 server 自己說明種類：`inventory-sql` 用 `views`，`prometheus-metrics` 用 `targets`，`vmware-vcenter` 與 `nutanix-prism` 用 `clusters`，`hpe-ilo` 用 `targets`（iLO 名稱），`windows-ad` 用 `ous`（命名的組織單位），`elastic-logs` 用 `logsources`（`windows`、`linux`）與 `hosts`，`kubernetes` 用 `namespaces`（`<cluster>/<namespace>`）與 `clusters`，`rancher` 用 `clusters`（叢集名稱），`linux-host` 用 `hosts`（主機名稱）。
 - `common.disabledTools` 可以對所有呼叫端關閉某些 tool。
 
 <a id="limits"></a>

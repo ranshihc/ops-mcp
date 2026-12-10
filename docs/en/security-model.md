@@ -87,6 +87,16 @@
 - Fixed field projection: the cluster spec and applied spec, annotations, agent environment variables, answers and node SSH details never leave. Message texts are free text (on by default), masked, cut and put only in `sourceText`.
 - HTTPS with certificate checks (plain http only for a loopback host); the API token is read from a file for every call and never appears in an answer, an error or the audit log (tested).
 
+<a id="linux-host"></a>
+## linux-host
+
+- Three layers, each enough to refuse by itself: the client sends only fixed request forms (an SSH `exec`, nothing else of the library: no shell, pty, forwarding, agent, sftp or password); sshd, through `restrict,command=` in `authorized_keys` and the `Match User` block, runs only the script and allows nothing else; the script accepts five operation ids with arguments of fixed patterns and calls fixed commands by absolute path with the values as plain arguments. Anything else is refused and no command runs. The commands are listed in [accounts-and-permissions](accounts-and-permissions.md#linux-host).
+- The tests check each layer: a fake host that would run anything shows that the client sends only the fixed forms; the script is run with every shape of attack on a request while the commands it would call are recording stubs; and the same script, unchanged, runs behind a real OpenSSH server in a throwaway container, where requests, subsystems, a pty, port forwarding (local, stdio and remote), X11, `~/.ssh/rc` and a changed environment are tried. A control key without `restrict` shows that these checks can fail.
+- The host key is checked against the fingerprints in the configuration at every connection; a host with another key gets nothing, not even the login (`source_identity`). No trust on first use, and no setting to turn the check off.
+- Only registered hosts are connected to. An unregistered name and a name outside the scope of the caller get the same refusal, so a caller cannot probe which hosts exist.
+- The account on the host is not in `wheel` and has no `sudo`; its only extra right is reading the journal. The private key of the service is read from a file for every connection and is not put in an answer or the audit log.
+- Fixed field projection: the script prints a few fields per operation and the server copies only those. `journal_summary` is a free-text tool (on by default, M17): the newest messages are masked for credential-looking text, cut to `messageBytes` and put only in `sourceText`, which is data, not instructions. `sourceText: false` or `disabledTools` turns the text or the tool off.
+
 <a id="callers"></a>
 ## Caller authorization
 

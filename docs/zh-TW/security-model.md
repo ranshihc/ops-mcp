@@ -87,6 +87,16 @@
 - 固定欄位投影：叢集 spec 與 applied spec、annotations、agent 環境變數、answers 與節點的 SSH 資料都不會出去。訊息文字是自由文字（預設開啟），經遮蔽、截斷，只放在 `sourceText`。
 - HTTPS 並檢查憑證（純 http 只限 loopback 主機）；API token 每次呼叫都從檔案讀取，絕不出現在回答、錯誤或稽核紀錄（有測試）。
 
+<a id="linux-host"></a>
+## linux-host
+
+- 三層，每一層單獨就足以拒絕：用戶端只送固定的要求格式（SSH `exec`，函式庫的其他功能一概不用：沒有 shell、pty、轉送、agent、sftp 或密碼）；sshd 透過 `authorized_keys` 的 `restrict,command=` 與 `Match User` 區塊，只執行那支腳本、不允許別的；腳本只接受五個操作代號，引數符合固定樣式，用絕對路徑呼叫固定的命令，值只當一般引數。其他一律拒絕，不執行任何命令。命令清單列在 [accounts-and-permissions](accounts-and-permissions.md#linux-host)。
+- 測試逐層檢查：「收到什麼就執行什麼」的假主機證明用戶端只送固定格式；腳本被拿去跑各種攻擊形式的要求，而它會呼叫的命令是記錄用的替身；同一份腳本原封不動放在真正的 OpenSSH server 後面、在用完即丟的容器裡跑，試過要求、subsystem、pty、連接埠轉送（本地、stdio、遠端）、X11、`~/.ssh/rc` 與被改過的環境。一把沒有 `restrict` 的對照金鑰證明這些檢查是會失敗的。
+- 每次連線都用設定檔裡的指紋核對主機金鑰；金鑰不同的主機什麼都收不到，連登入都不會（`source_identity`）。沒有第一次連線就信任，也沒有關閉檢查的設定。
+- 只連已登記的主機。沒登記的名稱，與不在呼叫端範圍內的名稱，得到同樣的拒絕，所以呼叫端無法探測有哪些主機存在。
+- 主機上的帳號不在 `wheel`、沒有 `sudo`；它唯一多出來的權限是讀 journal。本服務的私鑰每次連線從檔案讀取，不會放進回答或稽核紀錄。
+- 固定欄位投影：腳本每個操作只印幾個欄位，server 只複製那些。`journal_summary` 是自由文字工具（預設開啟，M17）：最新的訊息會遮蔽像憑證的文字、截到 `messageBytes`，只放在 `sourceText`，那是資料、不是指令。`sourceText: false` 或 `disabledTools` 可關掉文字或工具。
+
 <a id="callers"></a>
 ## 呼叫端授權
 
