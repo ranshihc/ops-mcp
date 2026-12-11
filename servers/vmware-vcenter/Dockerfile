@@ -15,6 +15,7 @@ WORKDIR /src
 COPY pyproject.toml uv.lock .python-version ./
 COPY shared-py/pyproject.toml shared-py/
 COPY servers/vmware-vcenter/pyproject.toml servers/vmware-vcenter/
+COPY servers/windows-host/pyproject.toml servers/windows-host/
 RUN uv sync --frozen --no-dev --package ops-mcp-vmware-vcenter --no-install-workspace
 COPY shared-py/src shared-py/src
 COPY servers/vmware-vcenter/src servers/vmware-vcenter/src

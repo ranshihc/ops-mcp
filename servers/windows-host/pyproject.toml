@@ -1,0 +1,20 @@
+[project]
+name = "ops-mcp-windows-host"
+version = "0.1.0"
+description = "ops-mcp windows-host: read-only MCP server for Windows hosts (PowerShell remoting into a JEA endpoint through pypsrp)."
+requires-python = ">=3.14"
+dependencies = [
+  "ops-mcp-shared",
+  "pypsrp==0.9.1",
+  "pyspnego[kerberos]==0.13.0",
+]
+
+[project.scripts]
+ops-mcp-windows-host = "ops_mcp_windows_host.main:main"
+
+[tool.uv.sources]
+ops-mcp-shared = { workspace = true }
+
+[build-system]
+requires = ["uv_build==0.13.13"]
+build-backend = "uv_build"

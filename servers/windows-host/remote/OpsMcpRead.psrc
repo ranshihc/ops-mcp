@@ -1,0 +1,214 @@
+# JEA role capability "OpsMcpRead" of ops-mcp windows-host: the only things the read-only account can run on a Windows host.
+#
+# - No cmdlets, no external commands, no providers are visible. Exactly the five functions below are, and each takes only
+#   the parameters declared here, every one with a validation (a fixed set of words, a pattern or a range). A request with
+#   anything else is refused by PowerShell itself, before any of this code runs.
+# - Each function does one fixed read and writes ONE line of JSON (a string). The ops-mcp service parses that line and
+#   copies only the fields it knows into its answer; nothing else a host sends is passed on.
+# - Nothing here changes anything on the host: only Get-CimInstance, Get-WinEvent and Test-Path are called, nothing is
+#   written, started, stopped or deleted. The Security event log cannot be asked for: Log accepts System and Application only.
+#
+# Register it with Register-OpsMcpEndpoint.ps1 (a local administrator does that once per host). A JEA function body is not
+# restricted by the session's language mode; that is why the parameters are validated, and why the bodies are short.
+@{
+    GUID               = 'b423d12f-326d-430d-a143-602f5b112f7b'
+    Author             = 'ops-mcp'
+    CompanyName        = 'ops-mcp'
+    Description        = 'ops-mcp windows-host: five read-only operations'
+
+    VisibleFunctions   = @(
+        'Get-OpsMcpUptime'
+        'Get-OpsMcpServices'
+        'Get-OpsMcpDisk'
+        'Get-OpsMcpUpdates'
+        'Get-OpsMcpEvents'
+    )
+
+    FunctionDefinitions = @(
+        @{
+            Name        = 'Get-OpsMcpUptime'
+            ScriptBlock = {
+                [CmdletBinding()]
+                param()
+                $ErrorActionPreference = 'Stop'
+                $os = Get-CimInstance -ClassName Win32_OperatingSystem
+                $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+                $load = $null
+                $cpu = @(Get-CimInstance -ClassName Win32_Processor | Where-Object { $null -ne $_.LoadPercentage })
+                if ($cpu.Count -gt 0) { $load = [math]::Round((($cpu | Measure-Object -Property LoadPercentage -Average).Average), 1) }
+                # the two markers Windows itself sets when a restart is needed (servicing stack, Windows Update)
+                $pending = $false
+                try {
+                    foreach ($key in @(
+                        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+                        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) {
+                        if (Test-Path -LiteralPath $key) { $pending = $true }
+                    }
+                } catch { $pending = $null }
+                @{
+                    now            = (Get-Date).ToUniversalTime().ToString('o')
+                    boot           = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+                    cpus           = [int]$cs.NumberOfLogicalProcessors
+                    cpuLoadPercent = $load
+                    os             = [string]$os.Caption
+                    version        = [string]$os.Version
+                    build          = [string]$os.BuildNumber
+                    memTotalKb     = [int64]$os.TotalVisibleMemorySize
+                    memFreeKb      = [int64]$os.FreePhysicalMemory
+                    rebootPending  = $pending
+                } | ConvertTo-Json -Compress -Depth 3
+            }
+        }
+        @{
+            Name        = 'Get-OpsMcpServices'
+            ScriptBlock = {
+                [CmdletBinding()]
+                param(
+                    [ValidateSet('problem', 'running', 'stopped', 'all')][string]$State = 'problem',
+                    [ValidatePattern('^[A-Za-z0-9_.@$*-]{1,100}$')][string]$Name
+                )
+                $ErrorActionPreference = 'Stop'
+                $all = @(Get-CimInstance -ClassName Win32_Service)
+                $running = @($all | Where-Object { $_.State -eq 'Running' }).Count
+                $stopped = @($all | Where-Object { $_.State -eq 'Stopped' }).Count
+                $problem = @($all | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' }).Count
+                $pick = $all
+                if ($Name) { $pick = @($pick | Where-Object { $_.Name -like $Name }) }
+                switch ($State) {
+                    'problem' { $pick = @($pick | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' }) }
+                    'running' { $pick = @($pick | Where-Object { $_.State -eq 'Running' }) }
+                    'stopped' { $pick = @($pick | Where-Object { $_.State -eq 'Stopped' }) }
+                }
+                # a service that stopped with an error (a non-zero exit code) comes first
+                $pick = @($pick | Sort-Object -Property @{ Expression = { if ($_.ExitCode) { 0 } else { 1 } } }, Name)
+                $rows = @($pick | Select-Object -First 2000 | ForEach-Object {
+                    @{
+                        name        = [string]$_.Name
+                        displayName = [string]$_.DisplayName
+                        state       = [string]$_.State
+                        startMode   = [string]$_.StartMode
+                        delayed     = [bool]$_.DelayedAutoStart
+                        exitCode    = [int64]$_.ExitCode
+                    }
+                })
+                @{
+                    total          = $all.Count
+                    running        = $running
+                    stopped        = $stopped
+                    autoNotRunning = $problem
+                    matching       = $pick.Count
+                    rows           = $rows
+                } | ConvertTo-Json -Compress -Depth 4
+            }
+        }
+        @{
+            Name        = 'Get-OpsMcpDisk'
+            ScriptBlock = {
+                [CmdletBinding()]
+                param()
+                $ErrorActionPreference = 'Stop'
+                # local fixed disks, including volumes mounted in a folder. A volume with no letter and no folder (recovery and
+                # system partitions) has only a \\?\Volume{...} name: it is counted in noMount, not listed. A volume whose size or
+                # free space Windows does not report is counted in noSize. `listed` is how many rows there were before the
+                # first 500 were taken, so a reader can tell a list that was cut.
+                $vols = @(Get-CimInstance -ClassName Win32_Volume -Filter 'DriveType = 3')
+                $noMount = 0
+                $noSize = 0
+                $rows = @()
+                foreach ($v in $vols) {
+                    if (([string]$v.Name).StartsWith('\\?\')) { $noMount++; continue }
+                    if ($null -eq $v.Capacity -or $null -eq $v.FreeSpace) { $noSize++; continue }
+                    $rows += @{
+                        mount = [string]$v.Name
+                        fs    = [string]$v.FileSystem
+                        size  = [int64]$v.Capacity
+                        free  = [int64]$v.FreeSpace
+                    }
+                }
+                @{ volumes = $vols.Count; noMount = $noMount; noSize = $noSize; listed = $rows.Count; rows = @($rows | Select-Object -First 500) } | ConvertTo-Json -Compress -Depth 4
+            }
+        }
+        @{
+            Name        = 'Get-OpsMcpUpdates'
+            ScriptBlock = {
+                [CmdletBinding()]
+                param()
+                $ErrorActionPreference = 'Stop'
+                # the quick fix list of Windows (Win32_QuickFixEngineering); the account that installed an update is not returned
+                $fix = @(Get-CimInstance -ClassName Win32_QuickFixEngineering)
+                $rows = @($fix | ForEach-Object {
+                    $on = $null
+                    try { if ($null -ne $_.InstalledOn) { $on = ([datetime]$_.InstalledOn).ToString('yyyy-MM-dd') } } catch { $on = $null }
+                    $d = [string]$_.Description
+                    if ($d.Length -gt 40) { $d = $d.Substring(0, 40) }
+                    @{ kb = [string]$_.HotFixID; installedOn = $on; description = $d }
+                })
+                @{ total = $fix.Count; rows = @($rows | Select-Object -First 3000) } | ConvertTo-Json -Compress -Depth 4
+            }
+        }
+        @{
+            Name        = 'Get-OpsMcpEvents'
+            ScriptBlock = {
+                [CmdletBinding()]
+                param(
+                    [Parameter(Mandatory)][ValidateSet('System', 'Application')][string]$Log,
+                    [Parameter(Mandatory)][ValidateSet('critical', 'error', 'warning')][string]$Level,
+                    [Parameter(Mandatory)][ValidatePattern('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$')][string]$StartUtc,
+                    [Parameter(Mandatory)][ValidatePattern('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$')][string]$EndUtc,
+                    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$')][string]$Provider,
+                    [ValidateRange(10, 2000)][int]$Max = 1000,
+                    [ValidateRange(0, 50)][int]$Samples = 0,
+                    [ValidateRange(50, 2000)][int]$MessageChars = 300,
+                    [ValidateRange(0, 4102444800000)][long]$FromMs,
+                    [ValidateRange(0, 4102444800000)][long]$ToMs
+                )
+                $ErrorActionPreference = 'Stop'
+                $ci = [Globalization.CultureInfo]::InvariantCulture
+                $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+                $start = [datetime]::ParseExact($StartUtc, "yyyy-MM-dd'T'HH:mm:ss", $ci, $styles)
+                $end = [datetime]::ParseExact($EndUtc, "yyyy-MM-dd'T'HH:mm:ss", $ci, $styles)
+                $levels = @{ critical = @(1); error = @(1, 2); warning = @(1, 2, 3) }[$Level]
+                $filter = @{ LogName = $Log; Level = $levels; StartTime = $start.ToLocalTime(); EndTime = $end.ToLocalTime() }
+                if ($Provider) { $filter.ProviderName = $Provider }
+                # "no events match" is an answer (an empty list); a provider name this host does not have is reported as such
+                # (zero events then says nothing about the provider); any other error is a failure and is not hidden
+                $providerFound = $true
+                try {
+                    $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents $Max -ErrorAction Stop)
+                } catch {
+                    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
+                    elseif ($_.FullyQualifiedErrorId -like 'NoMatchingProvidersFound*') { $events = @(); $providerFound = $false }
+                    else { throw }
+                }
+                # the exact window [FromMs, ToMs) in 100 ns ticks (the host takes whole seconds, so the events it was asked for can
+                # include a part of a second outside it); the message slots go to the events inside it, newest first, and an event
+                # whose message cannot be read is marked (mx), not given an empty message
+                $epoch = 621355968000000000
+                $fromTicks = $start.Ticks
+                $toTicks = $end.Ticks
+                if ($PSBoundParameters.ContainsKey('FromMs')) { $fromTicks = $epoch + $FromMs * 10000 }
+                if ($PSBoundParameters.ContainsKey('ToMs')) { $toTicks = $epoch + $ToMs * 10000 }
+                $n = 0
+                $rows = @(foreach ($e in $events) {
+                    $utc = $e.TimeCreated.ToUniversalTime()
+                    $r = @{
+                        t  = $utc.ToString('o')
+                        l  = [int]$e.Level
+                        id = [int]$e.Id
+                        p  = [string]$e.ProviderName
+                    }
+                    if ($utc.Ticks -ge $fromTicks -and $utc.Ticks -lt $toTicks -and $n -lt $Samples) {
+                        $n++
+                        try {
+                            $m = [string]$e.Message
+                            if ($m.Length -gt $MessageChars) { $m = $m.Substring(0, $MessageChars) }
+                            $r.m = $m
+                        } catch { $r.mx = $true }
+                    }
+                    $r
+                })
+                @{ events = $rows; providerFound = $providerFound } | ConvertTo-Json -Compress -Depth 4
+            }
+        }
+    )
+}

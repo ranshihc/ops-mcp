@@ -21,6 +21,7 @@ from ops_mcp_shared import (
     byte_size,
     error_result,
     exact_count,
+    fit_built,
     fit_page,
     fit_to_bytes,
     glob_match,
@@ -395,3 +396,29 @@ def test_utc_iso_milliseconds_match_javascript() -> None:
     assert iso_ms(0) == '1970-01-01T00:00:00.000Z'
     assert iso_ms(ms('2026-01-09T00:00:00.123+00:00')) == '2026-01-09T00:00:00.123Z'
     assert datetime(2026, 1, 1, tzinfo=UTC)  # tz-aware arithmetic only
+
+
+def test_fit_built_delivers_the_most_rows_that_fit_with_the_cursor_of_exactly_those_rows() -> None:
+    def build(k: int) -> dict:
+        r = init()
+        r['facts'] = [{'i': i, 'pad': 'x' * 500} for i in range(k)]
+        r['nextCursor'] = f'after-{k}' if k < 20 else None
+        r['count'] = exact_count(k)
+        return r
+
+    r = fit_built(20, 4096, build)
+    assert byte_size(r) <= 4096
+    assert 0 < len(r['facts']) < 20
+    assert r['nextCursor'] == f'after-{len(r["facts"])}'
+    assert r['count']['value'] == len(r['facts'])
+    assert len(fit_built(2, 200_000, build)['facts']) == 2
+
+    def huge_build(k: int) -> dict:
+        x = build(0)
+        x['facts'] = [{'pad': 'y' * 5000}]
+        return x
+
+    huge = fit_built(1, 4096, huge_build)
+    assert (huge['status'], huge['reason']['code']) == ('failed', 'row_too_large')
+    assert_schema(r)
+    assert_schema(huge)

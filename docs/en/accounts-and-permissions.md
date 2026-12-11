@@ -262,3 +262,31 @@ Every request is one SSH `exec` of a fixed request form. The script on the host 
 | `journal_summary` | `journalctl --no-pager -o json -p <priority>` with `--since`, `--until`, `-n <lines>`, optionally `-u <unit>`; the output goes through `awk`, which passes whole lines only, up to 3 MB | the group `systemd-journal` or `adm` |
 
 Caller scope: `hosts`, the host name. Not given and never needed: `sudo`, any group other than the journal group, any write, a shell, and any command other than the ones above.
+
+<a id="windows-host"></a>
+## windows-host
+
+<a id="windows-host-account"></a>
+### Endpoint, group and account on each host
+
+- A WinRM listener over HTTPS (port 5986 by default) with a certificate whose name is the address this service connects to, issued by a CA that the container trusts (`winrm.caFile`). Plain HTTP (5985) is not used. Reaching a host needs only that port, from this service.
+- A dedicated group (the examples call it `EXAMPLE\ops-mcp-readers`) and a dedicated account that is a member of it, and of nothing else: not an administrator, not in a remote management group. A domain account works with NTLM or Kerberos; a local account works with NTLM over HTTPS. The password file or keytab belongs to this service only.
+- The endpoint is registered once per host by a local administrator: `servers/windows-host/remote/Register-OpsMcpEndpoint.ps1 -ReaderGroup 'EXAMPLE\ops-mcp-readers'`. It checks that the group exists, copies the role file `OpsMcpRead.psrc` into a module, writes a session file (`RestrictedRemoteServer`, `NoLanguage`, execution policy `Restricted`, the group mapped to the role `OpsMcpRead`, run as a virtual account in the group `Event Log Readers` and not an administrator, see `remote/OpsMcpEndpoint.pssc.example`), checks it with `Test-PSSessionConfigurationFile` and registers it. It asks before each change (`-WhatIf` shows them), prints the SHA-256 checksum of the role file (record it, compare after every change), and restarts the WinRM service unless `-NoServiceRestart` is given: existing remote sessions are dropped for a moment, so choose the time. `-Unregister` removes the endpoint.
+- The role file shows exactly five functions: `Get-OpsMcpUptime`, `Get-OpsMcpServices`, `Get-OpsMcpDisk`, `Get-OpsMcpUpdates`, `Get-OpsMcpEvents`. No other cmdlet, command, provider or external program is visible to the account. A JEA function body is not itself restricted by the session language mode, which is why the bodies are short, read-only and take only validated parameters (a test of this repository checks that no body uses a verb that changes anything).
+- A tool that fails acceptance on a real host is switched off and marked as not verified (decision M14), not left half working.
+- Names of the Windows built-in groups and the rights a virtual account needs to read the services, volumes and event logs can differ between Windows versions; at acceptance, check on one real host that every tool answers and that the account is not an administrator. A read the account may not do is answered `source_permission_denied`, never an empty result.
+
+<a id="windows-host-tools"></a>
+### Per tool
+
+Every request is one PowerShell remoting call of one fixed function with parameters of fixed forms. Each function reads, writes nothing and returns one JSON line.
+
+| tool | function and what it reads on the host | access needed |
+|---|---|---|
+| `uptime` | `Get-OpsMcpUptime`: `Win32_ComputerSystem`, `Win32_OperatingSystem` and `Win32_Processor`, and the restart-pending markers in the registry (read) | none beyond a normal account |
+| `services` | `Get-OpsMcpServices` (parameters `State`, `Name`): `Win32_Service` | the virtual account |
+| `disk_usage` | `Get-OpsMcpDisk`: `Win32_Volume` of fixed local disks | the virtual account |
+| `installed_updates` | `Get-OpsMcpUpdates`: `Win32_QuickFixEngineering` | none beyond a normal account |
+| `event_log_summary` | `Get-OpsMcpEvents` (parameters `Log`, `Level`, `StartUtc`, `EndUtc`, `Provider`, `Max`, `Samples`, `MessageChars`, `FromMs`, `ToMs`): `Get-WinEvent` with a filter on the System or Application log; the Security log cannot be asked for | the group `Event Log Readers` (the virtual account is in it) |
+
+Caller scope: `hosts`, the host name. Not given and never needed: administrator rights, the Security log, any write, any script text, and any command other than the five functions.

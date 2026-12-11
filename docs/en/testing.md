@@ -14,7 +14,7 @@ npm run check
 
 `npm run check` runs the type check, the tests, the document-pair check and the generic publishing scan.
 
-The Python part (`shared-py`, `vmware-vcenter`) uses Python 3.15 and uv 0.13.13, with every version locked in `uv.lock`:
+The Python part (`shared-py`, `vmware-vcenter`, `windows-host`) uses Python 3.15 and uv 0.13.13, with every version locked in `uv.lock`:
 
 ```sh
 uv sync --frozen --all-packages
@@ -85,6 +85,15 @@ vcsim is not vCenter, so the tests do not assert where the two differ: vcsim's e
 `servers/linux-host/tests/remote.test.ts` runs the host script itself, with the commands it would call replaced by recording stubs. It tries every shape of attack on a request (chained and substituted commands, options in place of values, long and odd characters) and checks that no command ran, that the arguments of the allowed ones are exactly the fixed ones, that globbing is off, and that no file is written. It needs GNU bash.
 
 `servers/linux-host/tests/sshd.test.ts` is the acceptance test on a real OpenSSH server. It runs only when `OPS_MCP_SSHD_TEST=1` is set, as root on Linux with `sshd`, `ssh` and `useradd` present, so use a throwaway container (the acceptance run of this repository does it that way, offline). It creates the account, installs the script unchanged at its real path, starts two sshd instances (one with the `restrict,command=` line under a generous global configuration, one with the `Match User` block alone) and tries from outside: refused requests, sftp and scp, pty, `-W`, `-R`, forwarding to and from Unix sockets (a small server on the host side says "hello", so a working forward is told apart from a broken one), X11, `~/.ssh/rc`, agent and environment variables, wheel and `sudo`; it also reads the effective settings of the account with `sshd -T` and checks that both kinds of forwarding are off. A control line without `restrict` must get forwarding and `~/.ssh/rc`, so the same checks are shown to be able to fail. Then it runs the five tools through the real sshd, including a wrong host key fingerprint.
+
+<a id="fake-winrm"></a>
+## Fake Windows hosts, the real client library and the Windows run
+
+`servers/windows-host/tests/fake_host.py` is a fake of the one function the server uses to reach a host (it can answer, fail, or be slow per host), over synthetic services, volumes, updates and events. `test_client.py` replaces only the network part of the real PowerShell remoting library with recorders: it checks the keyword names against the real signature (the library accepts and ignores a misspelled one), that the endpoint name goes to the runspace pool, that the pipeline is one fixed command with its parameters, how every library error becomes a fixed code, and that no text from a host or the password reaches an error. One test lets the real library build its first request and captures it before it is sent: the endpoint name must be in it, nothing leaves the machine.
+
+`servers/windows-host/tests/test_remote.py` reads the role file, the session file example and the registration script as text and compares them with the client table: five functions and nothing else, validated parameters, no verb that changes anything, no Security log, the same session settings in the example and in the script. On Windows (skipped elsewhere) it also parses the files with the PowerShell parser, runs `Test-PSSessionConfigurationFile` on the example, runs the five functions for real in a normal PowerShell process and passes their output through the server's projections, and checks that every malformed form is refused. Nothing is registered and no remoting session is opened by any test; the real JEA endpoint is part of the acceptance on a real host.
+
+The Kerberos libraries are built from source in the image and in the CI job (a compiler and the Kerberos headers); a Kerberos login itself needs a realm and is part of the acceptance too.
 
 <a id="data"></a>
 ## Test data

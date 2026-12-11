@@ -1,0 +1,23 @@
+# What Register-OpsMcpEndpoint.ps1 writes as the session configuration file of the endpoint (shown here for review; the
+# script makes the real one, with your group, and checks it with Test-PSSessionConfigurationFile before registering).
+#
+#   RestrictedRemoteServer + NoLanguage   a client can run only the visible functions of its role: no script text, no cmdlets
+#   RunAsVirtualAccount                   the functions run as a temporary local account of that session, not as the caller
+#   RunAsVirtualAccountGroups             that account is a member of "Event Log Readers" and nothing else: it is NOT a local
+#                                         administrator (the default of a virtual account is Administrators; this replaces it)
+#   RoleDefinitions                       only members of the reader group get the role OpsMcpRead (the five functions)
+@{
+    SchemaVersion             = '2.0.0.0'
+    GUID                      = '8919bc99-ea69-44d9-adf5-ade638a3cccc'
+    Author                    = 'ops-mcp'
+    Description                = 'ops-mcp windows-host: read-only'
+    SessionType               = 'RestrictedRemoteServer'
+    LanguageMode              = 'NoLanguage'
+    ExecutionPolicy           = 'Restricted'
+    RunAsVirtualAccount       = $true
+    RunAsVirtualAccountGroups = 'Event Log Readers'
+    RoleDefinitions           = @{
+        'EXAMPLE\ops-mcp-readers' = @{ RoleCapabilities = 'OpsMcpRead' }
+    }
+    # TranscriptDirectory     = 'C:\ProgramData\OpsMcp\Transcripts'   # optional: a transcript of every session (audit)
+}
