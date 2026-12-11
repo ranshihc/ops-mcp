@@ -3,6 +3,7 @@
 // client asks for (exec of fixed requests only) and never asks for (shell, pty, forwarding, subsystems).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer as tcpServer } from 'node:net';
 import { join } from 'node:path';
@@ -820,4 +821,15 @@ test('P1-02: long unknown names give room to the valid hosts and the cursor, not
   const wide = await setup({ 'web-1': { answer } });
   const all = await run(wide, 'disk_usage', { hosts: ['web-1', ...unknown.slice(0, 20)] });
   assert.equal(all.facts.filter((f) => String(f.host).endsWith('n')).length, 20);
+});
+
+test('the example questions fit the tool schemas and cover every tool', async () => {
+  const e = await setup({ 'web-01': {} });
+  const defs = Object.fromEntries(e.tools.map((t) => [t.name, t]));
+  const qs = (JSON.parse(readFileSync(new URL('../../../examples/prompts/stage3.json', import.meta.url), 'utf8')).questions as Array<Record<string, unknown>>).filter((q) => q.server === 'linux-host');
+  assert.deepEqual([...new Set(qs.map((q) => q.tool as string))].sort(), Object.keys(defs).sort());
+  for (const q of qs) {
+    const r = z.object(defs[q.tool as string]!.inputSchema).strict().safeParse(q.args);
+    assert.ok(r.success, `${q.tool}: ${JSON.stringify(r.error?.issues)}`);
+  }
 });

@@ -135,6 +135,11 @@ docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
 - Checked with Docker Engine 29 on Linux and Prometheus 3.16.0: `metric_stats` answered from the Prometheus container over `http://127.0.0.1:9090`.
 - A Prometheus that runs on the host itself, outside a container, is not covered: give it https with a certificate the MCP server can verify.
 
+<a id="python-updates"></a>
+## Keeping Python dependencies current
+
+Dependabot's `uv` updates for `uv.lock` do not run while its `uv` version is older than the one the repository pins, so no pull request is opened for the Python packages (`pypsrp`, `uvicorn` and others). Until that changes, run `uv lock --upgrade` in a clean checkout now and then, run the Python tests, and review the diff of `uv.lock` before merging it. The npm, GitHub Actions and Docker updates are not affected.
+
 <a id="health"></a>
 ## Health and logs
 

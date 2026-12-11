@@ -897,3 +897,14 @@ def test_events_after_the_message_slots_are_counted_and_do_not_make_the_answer_p
     env.api.replies[('web-01', 'events')] = events_data(list(range(1, 10)), samples=5)
     r = env.call('event_log_summary', {'hosts': ['web-01']})
     assert len(r['facts'][0]['sourceText']['samples']) == 5 and r['status'] == 'ok' and 'sampleMessagesMissing' not in r['facts'][0]
+
+
+def test_the_example_questions_fit_the_tool_schemas_and_cover_every_tool(env: Env) -> None:
+    from pathlib import Path
+
+    import jsonschema
+    prompts = json.loads((Path(__file__).resolve().parents[3] / 'examples' / 'prompts' / 'stage3.json').read_text(encoding='utf-8'))
+    qs = [q for q in prompts['questions'] if q['server'] == 'windows-host']
+    assert sorted({q['tool'] for q in qs}) == sorted(env.defs)
+    for q in qs:
+        jsonschema.Draft202012Validator(env.defs[q['tool']].input_schema).validate(q['args'])

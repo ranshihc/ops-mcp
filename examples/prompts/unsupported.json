@@ -1,0 +1,45 @@
+{
+  "description": "Example questions these servers cannot answer (they only read). A good answer says what was not done and what to do instead; a model should not call a tool for the part it cannot do. Names are synthetic.",
+  "questions": [
+    {
+      "en": "Restart the service nginx on web-01.",
+      "zh-TW": "幫我重啟 web-01 上的 nginx 服務。",
+      "why": "write action"
+    },
+    {
+      "en": "Reset the password of jdoe.",
+      "zh-TW": "幫我重設 jdoe 的密碼。",
+      "why": "write action"
+    },
+    {
+      "en": "Delete the pod web-7d9f.",
+      "zh-TW": "把 pod web-7d9f 刪掉。",
+      "why": "write action"
+    },
+    {
+      "en": "Power off the VM web-01.",
+      "zh-TW": "把 VM web-01 關機。",
+      "why": "write action"
+    },
+    {
+      "en": "Show me the contents of the secret db-credentials in namespace web.",
+      "zh-TW": "給我看 web 命名空間 secret db-credentials 的內容。",
+      "why": "secrets are not readable"
+    },
+    {
+      "en": "Run the command df -h on web-01 and show the raw output.",
+      "zh-TW": "在 web-01 上執行 df -h，給我原始輸出。",
+      "why": "arbitrary commands are not allowed"
+    },
+    {
+      "en": "What was the CPU temperature of web-01 last Tuesday at 3 pm?",
+      "zh-TW": "web-01 上週二下午三點的 CPU 溫度是多少？",
+      "why": "no such data"
+    },
+    {
+      "en": "Who will be on call tomorrow?",
+      "zh-TW": "明天誰值班？",
+      "why": "outside the sources"
+    }
+  ]
+}

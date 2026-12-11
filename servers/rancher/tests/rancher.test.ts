@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { sha256Hex, toCaller } from '../../../shared/src/authz.ts';
@@ -376,5 +377,16 @@ test('a row without a usable id never makes an ambiguity; only two different usa
     assert.equal((await run(env, tool, { cluster: 'mixed' })).reason?.code, 'source_page_unreliable');
     assert.ok(queries(before).every((p) => p === '/v3/clusters'), `${tool}: only clusters are queried`);
     env.fake.mode = 'ok';
+  }
+});
+
+test('the example questions fit the tool schemas and cover every tool', async () => {
+  const e = await setup();
+  const defs = Object.fromEntries(e.tools.map((t) => [t.name, t]));
+  const qs = (JSON.parse(readFileSync(new URL('../../../examples/prompts/stage3.json', import.meta.url), 'utf8')).questions as Array<Record<string, unknown>>).filter((q) => q.server === 'rancher');
+  assert.deepEqual([...new Set(qs.map((q) => q.tool as string))].sort(), Object.keys(defs).sort());
+  for (const q of qs) {
+    const r = z.object(defs[q.tool as string]!.inputSchema).strict().safeParse(q.args);
+    assert.ok(r.success, `${q.tool}: ${JSON.stringify(r.error?.issues)}`);
   }
 });
