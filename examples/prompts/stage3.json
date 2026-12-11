@@ -1,0 +1,238 @@
+{
+  "description": "Example questions for the stage-3 servers with the tool a model is expected to call first. Names are synthetic. Hosts are registered names; when both host servers are attached, the question names the operating system.",
+  "questions": [
+    {
+      "en": "Which pods in the web namespace of cluster prod are not running?",
+      "zh-TW": "prod 叢集 web 命名空間裡有哪些 pod 沒在執行？",
+      "server": "kubernetes",
+      "tool": "list_pods",
+      "args": {
+        "cluster": "prod",
+        "namespace": "web",
+        "phase": "Failed"
+      }
+    },
+    {
+      "en": "Why does pod web-7d9f keep restarting in namespace web?",
+      "zh-TW": "web 命名空間的 pod web-7d9f 為什麼一直重啟？",
+      "server": "kubernetes",
+      "tool": "pod_detail",
+      "args": {
+        "namespace": "web",
+        "pod": "web-7d9f"
+      }
+    },
+    {
+      "en": "Show the last 50 log lines of pod web-7d9f in namespace web.",
+      "zh-TW": "給我 web 命名空間 pod web-7d9f 最後 50 行日誌。",
+      "server": "kubernetes",
+      "tool": "pod_logs_tail",
+      "args": {
+        "namespace": "web",
+        "pod": "web-7d9f",
+        "lines": 50
+      }
+    },
+    {
+      "en": "Are all deployments in namespace shop fully rolled out?",
+      "zh-TW": "shop 命名空間的 deployment 都部署完成了嗎？",
+      "server": "kubernetes",
+      "tool": "deployments",
+      "args": {
+        "namespace": "shop"
+      }
+    },
+    {
+      "en": "Which warning events happened in namespace shop recently?",
+      "zh-TW": "shop 命名空間最近有哪些警告事件？",
+      "server": "kubernetes",
+      "tool": "events",
+      "args": {
+        "namespace": "shop",
+        "type": "Warning"
+      }
+    },
+    {
+      "en": "Is node k8s-node-3 ready?",
+      "zh-TW": "節點 k8s-node-3 是 Ready 嗎？",
+      "server": "kubernetes",
+      "tool": "node_status",
+      "args": {
+        "node": "k8s-node-3"
+      }
+    },
+    {
+      "en": "Which pods use the most memory in namespace web?",
+      "zh-TW": "web 命名空間哪些 pod 最吃記憶體？",
+      "server": "kubernetes",
+      "tool": "resource_usage",
+      "args": {
+        "kind": "pods",
+        "namespace": "web",
+        "sort": "memory"
+      }
+    },
+    {
+      "en": "Which clusters does Rancher manage, and are they healthy?",
+      "zh-TW": "Rancher 管理哪些叢集？狀態正常嗎？",
+      "server": "rancher",
+      "tool": "clusters",
+      "args": {}
+    },
+    {
+      "en": "Which projects exist in cluster prod?",
+      "zh-TW": "prod 叢集有哪些專案？",
+      "server": "rancher",
+      "tool": "projects",
+      "args": {
+        "cluster": "prod"
+      }
+    },
+    {
+      "en": "List the nodes of cluster prod and their state.",
+      "zh-TW": "列出 prod 叢集的節點和狀態。",
+      "server": "rancher",
+      "tool": "nodes",
+      "args": {
+        "cluster": "prod"
+      }
+    },
+    {
+      "en": "Is cluster prod healthy overall?",
+      "zh-TW": "prod 叢集整體健康嗎？",
+      "server": "rancher",
+      "tool": "cluster_health",
+      "args": {
+        "cluster": "prod"
+      }
+    },
+    {
+      "en": "How long has Linux host web-01 been up, and what is its load?",
+      "zh-TW": "Linux 主機 web-01 開機多久了？負載多少？",
+      "server": "linux-host",
+      "tool": "uptime",
+      "args": {
+        "hosts": [
+          "web-01"
+        ]
+      }
+    },
+    {
+      "en": "Which services are failed on Linux host web-01?",
+      "zh-TW": "Linux 主機 web-01 有哪些服務是 failed？",
+      "server": "linux-host",
+      "tool": "services",
+      "args": {
+        "hosts": [
+          "web-01"
+        ],
+        "state": "failed"
+      }
+    },
+    {
+      "en": "Which filesystems on Linux host web-01 are more than 80 percent full?",
+      "zh-TW": "Linux 主機 web-01 哪些檔案系統用超過 80%？",
+      "server": "linux-host",
+      "tool": "disk_usage",
+      "args": {
+        "hosts": [
+          "web-01"
+        ],
+        "min_used_percent": 80
+      }
+    },
+    {
+      "en": "Which version of openssl is installed on Linux host web-01?",
+      "zh-TW": "Linux 主機 web-01 裝的 openssl 是哪個版本？",
+      "server": "linux-host",
+      "tool": "package_versions",
+      "args": {
+        "hosts": [
+          "web-01"
+        ],
+        "packages": [
+          "openssl"
+        ]
+      }
+    },
+    {
+      "en": "What errors did the system journal of Linux host web-01 log in the last hour?",
+      "zh-TW": "Linux 主機 web-01 的 journal 最近一小時有哪些錯誤？",
+      "server": "linux-host",
+      "tool": "journal_summary",
+      "args": {
+        "hosts": [
+          "web-01"
+        ],
+        "priority": "err",
+        "window": {
+          "last": "1h"
+        }
+      }
+    },
+    {
+      "en": "When was Windows host win-app-01 last restarted?",
+      "zh-TW": "Windows 主機 win-app-01 上次重新開機是什麼時候？",
+      "server": "windows-host",
+      "tool": "uptime",
+      "args": {
+        "hosts": [
+          "win-app-01"
+        ]
+      }
+    },
+    {
+      "en": "Which services on Windows host win-app-01 are stopped although they should start automatically?",
+      "zh-TW": "Windows 主機 win-app-01 有哪些應該自動啟動卻停止的服務？",
+      "server": "windows-host",
+      "tool": "services",
+      "args": {
+        "hosts": [
+          "win-app-01"
+        ],
+        "state": "problem"
+      }
+    },
+    {
+      "en": "How much free space do the volumes of Windows host win-app-01 have?",
+      "zh-TW": "Windows 主機 win-app-01 各磁碟區還剩多少空間？",
+      "server": "windows-host",
+      "tool": "disk_usage",
+      "args": {
+        "hosts": [
+          "win-app-01"
+        ]
+      }
+    },
+    {
+      "en": "Is update KB5034441 installed on Windows host win-app-01?",
+      "zh-TW": "Windows 主機 win-app-01 有裝更新 KB5034441 嗎？",
+      "server": "windows-host",
+      "tool": "installed_updates",
+      "args": {
+        "hosts": [
+          "win-app-01"
+        ],
+        "kbs": [
+          "KB5034441"
+        ]
+      }
+    },
+    {
+      "en": "Which errors did the System event log of Windows host win-app-01 record in the last 24 hours?",
+      "zh-TW": "Windows 主機 win-app-01 的 System 事件記錄最近 24 小時有哪些錯誤？",
+      "server": "windows-host",
+      "tool": "event_log_summary",
+      "args": {
+        "hosts": [
+          "win-app-01"
+        ],
+        "log": "System",
+        "level": "error",
+        "window": {
+          "last": "24h"
+        }
+      }
+    }
+  ]
+}

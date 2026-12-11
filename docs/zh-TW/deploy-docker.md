@@ -135,6 +135,11 @@ docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
 - 已在 Linux 的 Docker Engine 29 與 Prometheus 3.16.0 上確認：`metric_stats` 透過 `http://127.0.0.1:9090` 從 Prometheus 容器取得資料。
 - 直接跑在主機上、不在容器裡的 Prometheus 不在此列：請讓它提供 https，憑證要讓 MCP server 驗得過。
 
+<a id="python-updates"></a>
+## 讓 Python 依賴保持更新
+
+Dependabot 對 `uv.lock` 的 `uv` 更新，在它支援的 `uv` 版本比 repo 鎖定的舊時不會執行，所以 Python 套件（`pypsrp`、`uvicorn` 等）不會有更新用的 pull request。在這個狀況改變之前，請偶爾在乾淨的 checkout 裡執行 `uv lock --upgrade`、跑 Python 測試，並檢查 `uv.lock` 的差異再合併。npm、GitHub Actions 與 Docker 的更新不受影響。
+
 <a id="health"></a>
 ## 健康檢查與紀錄
 
