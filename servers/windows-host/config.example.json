@@ -1,0 +1,41 @@
+{
+  "common": {
+    "listen": { "host": "0.0.0.0", "port": 8080 },
+    "cursorKeyFile": "/run/secrets/ops-mcp-cursor-key",
+    "cursorTtlSeconds": 600,
+    "auditFile": "-",
+    "maxResponseBytes": 200000,
+    "disabledTools": [],
+    "callers": [
+      { "name": "ops-assistant", "tokenSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tools": ["*"], "scopes": { "hosts": ["*"] } },
+      { "name": "app-team", "tokenSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "tools": ["uptime", "services", "disk_usage"], "scopes": { "hosts": ["win-app-*"] } }
+    ]
+  },
+  "winrm": {
+    "username": "EXAMPLE\\opsmcp",
+    "auth": "ntlm",
+    "passwordFile": "/run/secrets/ops-mcp-winrm-password",
+    "caFile": "/run/secrets/ops-mcp-winrm-ca.pem",
+    "endpoint": "opsmcp.readonly",
+    "connectTimeoutMs": 10000,
+    "commandTimeoutMs": 30000
+  },
+  "hosts": {
+    "win-app-01": { "address": "win-app-01.example.local", "description": "example application server" },
+    "win-app-02": { "address": "win-app-02.example.local", "port": 5986 },
+    "win-db-01": { "address": "win-db-01.example.local" }
+  },
+  "groups": {
+    "app": ["win-app-01", "win-app-02"],
+    "all": ["win-app-01", "win-app-02", "win-db-01"]
+  },
+  "maxBatchTargets": 20,
+  "concurrency": 10,
+  "maxRows": 100,
+  "eventsMaxDays": 7,
+  "eventsMaxEvents": 1000,
+  "eventsSamples": 5,
+  "sourceText": true,
+  "messageBytes": 300,
+  "toolTimeoutMs": 60000
+}

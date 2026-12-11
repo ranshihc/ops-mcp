@@ -19,3 +19,5 @@
 !shared-py/src/**
 !servers/vmware-vcenter/pyproject.toml
 !servers/vmware-vcenter/src/**
+!servers/windows-host/pyproject.toml
+!servers/windows-host/src/**

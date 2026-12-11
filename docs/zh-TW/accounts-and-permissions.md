@@ -262,3 +262,31 @@ search 是讀取。point in time 是這些請求在叢集上建立的唯一狀�
 | `journal_summary` | `journalctl --no-pager -o json -p <priority>`，加上 `--since`、`--until`、`-n <lines>`，可選 `-u <unit>`；輸出經過 `awk`，只放行完整的行、最多 3 MB | `systemd-journal` 或 `adm` 群組 |
 
 呼叫端範圍：`hosts`，也就是主機名稱。不給、也不需要：`sudo`、journal 群組以外的任何群組、任何寫入、shell，以及上面以外的任何命令。
+
+<a id="windows-host"></a>
+## windows-host
+
+<a id="windows-host-account"></a>
+### 每台主機上的端點、群組與帳號
+
+- 一個 HTTPS 的 WinRM 接聽（預設連接埠 5986），憑證的名稱是本服務連線用的位址，由容器信任的 CA 簽發（`winrm.caFile`）。不用純 HTTP（5985）。連到一台主機只需要那個連接埠，來源是本服務。
+- 一個專用群組（範例叫 `EXAMPLE\ops-mcp-readers`）與一個專用帳號，帳號只屬於那個群組、別無其他：不是系統管理員、不在遠端管理群組。網域帳號可用 NTLM 或 Kerberos；本機帳號可用 HTTPS 上的 NTLM。密碼檔或 keytab 只屬於本服務。
+- 端點由本機系統管理員在每台主機上註冊一次：`servers/windows-host/remote/Register-OpsMcpEndpoint.ps1 -ReaderGroup 'EXAMPLE\ops-mcp-readers'`。它檢查群組存在、把角色檔 `OpsMcpRead.psrc` 複製進一個模組、寫出 session 檔（`RestrictedRemoteServer`、`NoLanguage`、執行原則 `Restricted`、群組對應到角色 `OpsMcpRead`、以 `Event Log Readers` 群組的虛擬帳號執行而不是系統管理員，見 `remote/OpsMcpEndpoint.pssc.example`），用 `Test-PSSessionConfigurationFile` 檢查再註冊。每個變更前都會詢問（`-WhatIf` 會列出），印出角色檔的 SHA-256 檢查碼（記下來，每次異動後比對），而且除非加 `-NoServiceRestart`，會重啟 WinRM 服務：現有的遠端連線會短暫中斷，所以要選時間。`-Unregister` 移除端點。
+- 角色檔只顯示五個函式：`Get-OpsMcpUptime`、`Get-OpsMcpServices`、`Get-OpsMcpDisk`、`Get-OpsMcpUpdates`、`Get-OpsMcpEvents`。帳號看不到任何其他 cmdlet、命令、provider 或外部程式。JEA 的函式本體本身不受 session 語言模式限制，所以本體都很短、唯讀、只收驗證過的參數（本 repo 的一個測試檢查沒有任何本體用了會改東西的動詞）。
+- 在真實主機上驗收不過的 tool 會被關掉並標成未驗證（決策 M14），不會留著半壞的狀態。
+- Windows 內建群組的名稱，以及虛擬帳號讀服務、磁碟區與事件記錄所需的權限，在不同 Windows 版本可能不同；驗收時，在一台真實主機上檢查每個 tool 都有回答、而且帳號不是系統管理員。帳號不能做的讀取會回 `source_permission_denied`，絕不會回空結果。
+
+<a id="windows-host-tools"></a>
+### 各 tool
+
+每個要求都是一次 PowerShell 遠端呼叫，對象是一個固定函式、參數是固定格式。每個函式只讀、不寫任何東西、回傳一行 JSON。
+
+| tool | 函式與它在主機上讀什麼 | 需要的權限 |
+|---|---|---|
+| `uptime` | `Get-OpsMcpUptime`：`Win32_ComputerSystem`、`Win32_OperatingSystem` 與 `Win32_Processor`，以及登錄裡「待重新啟動」的標記（只讀） | 一般帳號即可 |
+| `services` | `Get-OpsMcpServices`（參數 `State`、`Name`）：`Win32_Service` | 虛擬帳號 |
+| `disk_usage` | `Get-OpsMcpDisk`：固定本機磁碟的 `Win32_Volume` | 虛擬帳號 |
+| `installed_updates` | `Get-OpsMcpUpdates`：`Win32_QuickFixEngineering` | 一般帳號即可 |
+| `event_log_summary` | `Get-OpsMcpEvents`（參數 `Log`、`Level`、`StartUtc`、`EndUtc`、`Provider`、`Max`、`Samples`、`MessageChars`、`FromMs`、`ToMs`）：對 System 或 Application 記錄用 `Get-WinEvent` 加篩選；不能要求 Security 記錄 | `Event Log Readers` 群組（虛擬帳號在裡面） |
+
+呼叫端範圍：`hosts`，也就是主機名稱。不給、也不需要：系統管理員權限、Security 記錄、任何寫入、任何腳本文字，以及五個函式以外的任何命令。

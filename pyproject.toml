@@ -1,7 +1,7 @@
 # Python part of ops-mcp: a uv workspace (one lock file, uv.lock) for the shared library and the Python servers.
 # Every version is pinned in uv.lock; Dependabot proposes updates (.github/dependabot.yml).
 [tool.uv.workspace]
-members = ["shared-py", "servers/vmware-vcenter"]
+members = ["shared-py", "servers/vmware-vcenter", "servers/windows-host"]
 
 [tool.uv]
 required-version = "==0.13.13"
@@ -10,5 +10,5 @@ required-version = "==0.13.13"
 dev = ["pytest==9.2.0", "jsonschema==4.26.0", "httpx2==2.18.0"]
 
 [tool.pytest.ini_options]
-testpaths = ["shared-py/tests", "servers/vmware-vcenter/tests"]
+testpaths = ["shared-py/tests", "servers/vmware-vcenter/tests", "servers/windows-host/tests"]
 addopts = "-q --import-mode=importlib"

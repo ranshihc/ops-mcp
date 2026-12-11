@@ -112,6 +112,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `linux-host` is started the same way, with the SSH private key file (`/run/secrets/ops-mcp-ssh-key`, as in its `config.example.json`; add `passphraseFile` if the key has a passphrase). It needs a network path to the SSH port of each host and nothing else. Prepare each host first as described in [accounts-and-permissions](accounts-and-permissions.md#linux-host): the account, the script, the `authorized_keys` line with `from=` set to the address of this container's host (the address the hosts see), and the host key fingerprints in the configuration. The files for the host are in `servers/linux-host/remote/` and are not part of the image.
 
+- `windows-host` is started the same way, with the password file (`/run/secrets/ops-mcp-winrm-password`, as in its `config.example.json`) and the CA file of the hosts' certificates (`/run/secrets/ops-mcp-winrm-ca.pem`). It needs a network path to the WinRM HTTPS port of each host (5986 by default) and nothing else. Prepare each host first as described in [accounts-and-permissions](accounts-and-permissions.md#windows-host): the HTTPS listener, the group and account, and the endpoint registered with `servers/windows-host/remote/Register-OpsMcpEndpoint.ps1`; those files are not part of the image. For Kerberos (`winrm.auth` `kerberos`) give DNS names as host addresses, mount the `krb5.conf` of the realm at `/etc/krb5.conf` (read only) and, instead of a password, the keytab file named by `winrm.keytabFile`; the image holds the Kerberos libraries and nothing of your realm. The service uses an in-memory credential cache, so nothing is written to the container.
+
 <a id="same-host-http"></a>
 ## Prometheus over http on the same host
 

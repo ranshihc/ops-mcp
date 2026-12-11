@@ -112,6 +112,8 @@ docker run -d --name ops-mcp-hpe-ilo --read-only --cap-drop ALL --security-opt n
 
 - `linux-host` 也用同樣的方式啟動，另外掛 SSH 私鑰檔（`/run/secrets/ops-mcp-ssh-key`，和它的 `config.example.json` 一致；金鑰有密語的話再加 `passphraseFile`）。它只需要連到每台主機 SSH 連接埠的網路路徑，不需要別的。先照 [accounts-and-permissions](accounts-and-permissions.md#linux-host) 準備好每台主機：帳號、腳本、`from=` 填這個容器所在主機的位址（主機看到的來源位址）的 `authorized_keys` 那一行，以及設定檔裡的主機金鑰指紋。給主機用的檔案在 `servers/linux-host/remote/`，不在映像裡。
 
+- `windows-host` 也用同樣的方式啟動，另外掛密碼檔（`/run/secrets/ops-mcp-winrm-password`，和它的 `config.example.json` 一致）與主機憑證的 CA 檔（`/run/secrets/ops-mcp-winrm-ca.pem`）。它只需要連到每台主機 WinRM HTTPS 連接埠（預設 5986）的網路路徑，不需要別的。先照 [accounts-and-permissions](accounts-and-permissions.md#windows-host) 準備好每台主機：HTTPS 接聽、群組與帳號，以及用 `servers/windows-host/remote/Register-OpsMcpEndpoint.ps1` 註冊的端點；這些檔案不在映像裡。用 Kerberos（`winrm.auth` 為 `kerberos`）時，主機位址要填 DNS 名稱，把該網域的 `krb5.conf` 唯讀掛到 `/etc/krb5.conf`，並以 `winrm.keytabFile` 指定的 keytab 檔取代密碼；映像裡只有 Kerberos 函式庫，沒有你們 realm 的任何東西。服務用記憶體裡的憑證快取，所以不會在容器裡寫任何檔案。
+
 <a id="same-host-http"></a>
 ## 同一台主機上以 http 連 Prometheus
 

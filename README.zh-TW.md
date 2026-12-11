@@ -7,7 +7,7 @@
 <a id="status"></a>
 ## 目前狀態
 
-開發中。目前已有共用程式庫（TypeScript 與 Python）與十個 server：
+開發中。目前已有共用程式庫（TypeScript 與 Python）與十一個 server：
 
 | server | 來源 | tool |
 |---|---|---|
@@ -21,8 +21,9 @@
 | `kubernetes` | Kubernetes API | `list_pods`、`pod_detail`、`pod_logs_tail`、`deployments`、`events`、`node_status`、`resource_usage` |
 | `rancher` | Rancher（v3 API） | `clusters`、`projects`、`nodes`、`cluster_health` |
 | `linux-host` | 經 SSH 連 Linux 主機（RHEL 7、8、9） | `uptime`、`services`、`disk_usage`、`package_versions`、`journal_summary` |
+| `windows-host` | 經 WinRM、透過 JEA 端點連 Windows 主機 | `uptime`、`services`、`disk_usage`、`installed_updates`、`event_log_summary` |
 
-規劃中：`windows-host`。目前還沒有發布任何版本。
+目前還沒有發布任何版本。
 
 <a id="how-it-works"></a>
 ## 運作方式

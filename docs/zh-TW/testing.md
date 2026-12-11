@@ -14,7 +14,7 @@ npm run check
 
 `npm run check` 會跑型別檢查、測試、文件成對檢查與通用的公開前掃描。
 
-Python 的部分（`shared-py`、`vmware-vcenter`）使用 Python 3.15 與 uv 0.13.13，所有版本都鎖在 `uv.lock`：
+Python 的部分（`shared-py`、`vmware-vcenter`、`windows-host`）使用 Python 3.15 與 uv 0.13.13，所有版本都鎖在 `uv.lock`：
 
 ```sh
 uv sync --frozen --all-packages
@@ -85,6 +85,15 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 `servers/linux-host/tests/remote.test.ts` 直接跑主機腳本本身，它會呼叫的命令換成記錄用的替身。它試各種攻擊形式的要求（串接與替換的命令、用選項取代值、過長與奇怪字元），檢查沒有任何命令被執行、允許的命令的引數剛好就是固定的那些、萬用字元展開是關的、沒有寫任何檔案。它需要 GNU bash。
 
 `servers/linux-host/tests/sshd.test.ts` 是對真正 OpenSSH server 的驗收測試。只有設了 `OPS_MCP_SSHD_TEST=1`、在 Linux 上以 root 執行、而且有 `sshd`、`ssh` 與 `useradd` 時才會跑，所以要用用完即丟的容器（本 repo 的驗收就是這樣離線跑的）。它建立帳號、把腳本原封不動裝到真正的路徑、啟動兩個 sshd（一個在寬鬆的全域設定下只靠 `restrict,command=` 那一行，一個只有 `Match User` 區塊），再從外面試：被拒絕的要求、sftp 與 scp、pty、`-W`、`-R`、往返 Unix socket 的轉送（主機端有個小 server 回 "hello"，所以能分辨轉送有效還是壞掉）、X11、`~/.ssh/rc`、agent 與環境變數、wheel 與 `sudo`；也用 `sshd -T` 讀該帳號的有效設定，確認兩種轉送都關著。一行沒有 `restrict` 的對照金鑰必須拿得到轉送與 `~/.ssh/rc`，證明同樣的檢查是會失敗的。最後經真正的 sshd 跑五個 tool，包含主機金鑰指紋不對的情況。
+
+<a id="fake-winrm"></a>
+## 假 Windows 主機、真正的用戶端函式庫與 Windows 上的實跑
+
+`servers/windows-host/tests/fake_host.py` 是 server 用來連主機的那個函式的替身（每台主機可以回答、失敗或變慢），資料是合成的服務、磁碟區、更新與事件。`test_client.py` 只把真正的 PowerShell 遠端函式庫的網路部分換成記錄器：它對照真正的簽章檢查關鍵字名稱（函式庫對拼錯的名稱會接受並忽略）、端點名稱是給 runspace pool、管線只有一個固定命令加它的參數、函式庫的每種錯誤如何變成固定代碼，以及主機的文字與密碼不會進到錯誤裡。有一個測試讓真正的函式庫組出它的第一個要求，並在送出前攔下：裡面必須有端點名稱，沒有任何東西離開這台機器。
+
+`servers/windows-host/tests/test_remote.py` 把角色檔、session 檔範例與註冊腳本當文字讀出，和用戶端的表對照：五個函式、沒有別的、參數有驗證、沒有會改東西的動詞、沒有 Security 記錄、範例與腳本的 session 設定一致。在 Windows 上（其他系統略過）它還會用 PowerShell 的剖析器剖析這些檔案、對範例跑 `Test-PSSessionConfigurationFile`、在一般的 PowerShell 處理序裡真的執行五個函式並讓輸出經過 server 的投影，並檢查每一種格式不對的輸入都被拒絕。沒有任何測試註冊東西或開遠端連線；真實的 JEA 端點屬於在真實主機上的驗收。
+
+Kerberos 函式庫在映像與 CI 工作裡從原始碼建置（需要編譯器與 Kerberos 標頭檔）；Kerberos 登入本身需要一個 realm，也屬於驗收。
 
 <a id="data"></a>
 ## 測試資料

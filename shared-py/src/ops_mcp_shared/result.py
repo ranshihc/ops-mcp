@@ -208,6 +208,29 @@ def fit_page(page: ToolResult, max_bytes: int, cursor_for: Callable[[int], str |
     return make(k)
 
 
+def fit_built(total: int, max_bytes: int, build: Callable[[int], ToolResult]) -> ToolResult:
+    """Like fit_page, for results the caller builds itself: `build(k)` returns the whole answer for the first k rows,
+    with the cursor that continues after exactly those rows. The largest k that fits the byte budget is delivered, so a
+    later part never skips a row that was cut. A single row larger than the whole budget cannot be delivered: that is a
+    failed result asking for fewer fields. Same behaviour as fitBuilt of the TypeScript library.
+    """
+
+    def make(k: int) -> ToolResult:
+        return strip_control(build(k))
+
+    full = make(total)
+    if byte_size(full) <= max_bytes:
+        return full
+    k = _largest_fitting(total, lambda n: byte_size(make(n)) <= max_bytes)
+    if k == 0 and total > 0:
+        return error_result(full['requestId'], full['source']['system'], 'failed', 'row_too_large',
+                            f'one record is larger than the {max_bytes}-byte response limit; ask for fewer fields',
+                            api=full['source'].get('api'))
+    r = make(k)
+    # a result whose cursor is longer than the budget itself still cannot be sent whole
+    return r if byte_size(r) <= max_bytes else fit_to_bytes(r, max_bytes)
+
+
 def settle_status(r: ToolResult) -> ToolResult:
     """Status after the coverage is known: anything truncated or not fully covered is partial."""
     if r['status'] != 'ok':

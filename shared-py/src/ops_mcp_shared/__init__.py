@@ -13,6 +13,7 @@ from .result import (
     byte_size,
     error_result,
     exact_count,
+    fit_built,
     fit_page,
     fit_to_bytes,
     iso_ms,
@@ -31,7 +32,7 @@ from .server import App, Runtime, ServerOptions, ToolContext, ToolDef, make_runt
 __all__ = [
     'App', 'Audit', 'Caller', 'CallerConfig', 'CommonConfig', 'CursorCodec', 'ParsedWindow', 'Redacted', 'Runtime',
     'ServerOptions', 'Strict', 'ToolContext', 'ToolDef', 'ToolError', 'ToolResult', 'authenticate', 'base_result',
-    'byte_size', 'error_result', 'exact_count', 'fit_page', 'fit_to_bytes', 'glob_match', 'int_in_range', 'is_ipv4',
+    'byte_size', 'error_result', 'exact_count', 'fit_built', 'fit_page', 'fit_to_bytes', 'glob_match', 'int_in_range', 'is_ipv4',
     'is_loopback_host', 'iso_ms', 'load_config', 'lower_bound_count', 'make_runtime', 'name_or_ip', 'no_truncation',
     'not_applicable_count', 'now_iso', 'now_ms', 'one_of', 'plain_text', 'query_hash', 'read_secret_file',
     'redact_text', 'run_tool', 'serve', 'serve_in_thread', 'settle_status', 'sha256_hex', 'stable_json',

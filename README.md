@@ -7,7 +7,7 @@ Read-only [MCP](https://modelcontextprotocol.io) servers for infrastructure oper
 <a id="status"></a>
 ## Status
 
-Work in progress. Available so far: the shared libraries (TypeScript and Python) and ten servers:
+Work in progress. Available so far: the shared libraries (TypeScript and Python) and eleven servers:
 
 | server | source | tools |
 |---|---|---|
@@ -21,8 +21,9 @@ Work in progress. Available so far: the shared libraries (TypeScript and Python)
 | `kubernetes` | Kubernetes API | `list_pods`, `pod_detail`, `pod_logs_tail`, `deployments`, `events`, `node_status`, `resource_usage` |
 | `rancher` | Rancher (v3 API) | `clusters`, `projects`, `nodes`, `cluster_health` |
 | `linux-host` | Linux hosts over SSH (RHEL 7, 8, 9) | `uptime`, `services`, `disk_usage`, `package_versions`, `journal_summary` |
+| `windows-host` | Windows hosts over WinRM, through a JEA endpoint | `uptime`, `services`, `disk_usage`, `installed_updates`, `event_log_summary` |
 
-Planned: `windows-host`. No release has been published yet.
+No release has been published yet.
 
 <a id="how-it-works"></a>
 ## How it works

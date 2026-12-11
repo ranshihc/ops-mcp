@@ -101,7 +101,7 @@ jobs:
         env:
           PROMTEST_URL: http://127.0.0.1:9090
 
-  # the Python tests (shared-py, vmware-vcenter), with vcsim, the vCenter simulator of govmomi, on the container loopback
+  # the Python tests (shared-py, vmware-vcenter, windows-host), with vcsim, the vCenter simulator of govmomi, on the container loopback
   python:
     runs-on: ubuntu-24.04
     env:
@@ -125,6 +125,8 @@ jobs:
             -e OPS_MCP_VCSIM_URL=http://127.0.0.1:8989 -e OPS_MCP_GOVC=/opt/bin/govc -e UV_PYTHON_DOWNLOADS=never \
             "$PY_IMAGE" sh -ec '
               cp -a /src /w && cd /w
+              # windows-host: its Kerberos bindings (gssapi, krb5) are built from source, so the compiler and the headers are needed here
+              apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libkrb5-dev >/dev/null
               /opt/bin/vcsim -l 127.0.0.1:8989 -tls=false -username u -password p -cluster 2 -host 2 -standalone-host 1 \
                 -vm 2 -ds 1 -api-version 7.0 >/tmp/vcsim.log 2>&1 &
               /opt/bin/uv sync --frozen --all-packages --python /usr/local/bin/python3
@@ -148,7 +150,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        server: [inventory-sql, prometheus-metrics, vmware-vcenter, nutanix-prism, hpe-ilo, windows-ad, elastic-logs, kubernetes, rancher, linux-host]
+        server: [inventory-sql, prometheus-metrics, vmware-vcenter, nutanix-prism, hpe-ilo, windows-ad, elastic-logs, kubernetes, rancher, linux-host, windows-host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
