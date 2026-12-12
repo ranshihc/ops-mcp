@@ -19,9 +19,11 @@
 <a id="prometheus-metrics"></a>
 ## prometheus-metrics
 
-- Only `GET /api/v1/query` and `GET /api/v1/query_range` are called. Redirects are refused.
+- Only `GET /api/v1/query` and `GET /api/v1/query_range` are called. Redirects are refused. Every request goes straight to the configured host: a proxy from the environment (`NODE_USE_ENV_PROXY`, `--use-env-proxy`) is never used.
+- `prometheus.url` is the base address, optionally with a path prefix (for example `http://prometheus.example.local:9090` or `https://gateway.example.local/prometheus`); a query (`?`) or a fragment (`#`) is refused at start.
 - PromQL formulas are written by the deployer. A target name from a caller enters a query only as an escaped, anchored, case-insensitive regular expression inside a label matcher; the caller's `targets` scope is added as another matcher, so a ranking never sees targets outside the scope.
 - `https` with certificate checks; plain `http` is accepted only for a loopback host. A private CA is given with `NODE_EXTRA_CA_CERTS`.
+- Opt-in exception: `prometheus.plainHttpHost` names one non-loopback host that may be read over plain `http`; it must equal the host name of `prometheus.url`. Nothing on that connection is encrypted, so the configuration is refused if it also has `prometheus.bearerTokenFile` or user info in the url, and the server writes a warning at start. Plain `http` gives no integrity either: anyone on the path can read or change the answers. Use it only for a Prometheus that is already read without credentials on a trusted network.
 - The Prometheus admin API must be off on the source side; the server never calls it.
 
 <a id="vmware-vcenter"></a>

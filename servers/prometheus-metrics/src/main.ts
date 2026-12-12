@@ -8,6 +8,9 @@ import { promTools } from './tools.ts';
 
 const VERSION = process.env.OPS_MCP_VERSION ?? '0.0.0-dev';
 const cfg = loadConfig(promConfigSchema);
+if (cfg.prometheus.plainHttpHost !== undefined) {
+  process.stderr.write(JSON.stringify({ time: new Date().toISOString(), level: 'warn', msg: 'Prometheus is read over plain http (plainHttpHost); nothing on that connection is encrypted' }) + '\n');
+}
 const client = promClient(cfg);
 const server = startServer({
   name: 'ops-mcp-prometheus-metrics',

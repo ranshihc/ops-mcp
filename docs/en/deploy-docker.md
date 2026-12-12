@@ -134,6 +134,7 @@ docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
 - When the Prometheus container is recreated, recreate the MCP container too: it keeps the network of the old one.
 - Checked with Docker Engine 29 on Linux and Prometheus 3.16.0: `metric_stats` answered from the Prometheus container over `http://127.0.0.1:9090`.
 - A Prometheus that runs on the host itself, outside a container, is not covered: give it https with a certificate the MCP server can verify.
+- A Prometheus on another host that serves only plain http and is read without credentials can be allowed by name with `prometheus.plainHttpHost` (see [security-model](security-model.md#prometheus-metrics)); prefer https whenever the source can offer it.
 
 <a id="python-updates"></a>
 ## Keeping Python dependencies current

@@ -5,6 +5,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { fetch as undiciFetch, getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { sha256Hex, toCaller } from '../../../shared/src/authz.ts';
@@ -83,8 +85,78 @@ test('config: https required except for a loopback host', () => {
   assert.equal(ok('http://prometheus.example.local:9090'), false);
   assert.equal(ok('http://127.0.0.1:9090'), true);
   assert.equal(ok('ftp://prometheus.example.local'), false);
+  // plain http to a non-loopback host only when plainHttpHost names that same host, with no token and no user info
+  const okp = (prometheus: Record<string, unknown>) => promConfigSchema.safeParse({ ...base, prometheus }).success;
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local' }), true);
+  assert.equal(okp({ url: 'http://Prometheus.Example.Local:9090', plainHttpHost: 'PROMETHEUS.example.local' }), true);
+  assert.equal(okp({ url: 'http://192.0.2.5:9090', plainHttpHost: '192.0.2.5' }), true);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090', plainHttpHost: 'other.example.local' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090', plainHttpHost: 'prometheus.example' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local.evil:9090', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local', bearerTokenFile: '/run/secrets/t' }), false);
+  assert.equal(okp({ url: 'http://' + 'u:p' + '@prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://' + 'u' + '@prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'https://prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://127.0.0.1:9090', plainHttpHost: '127.0.0.1' }), false);
+  assert.equal(okp({ url: 'ftp://prometheus.example.local', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://127.0.0.1:9090', bearerTokenFile: '/run/secrets/t' }), true);
+  assert.equal(okp({ url: 'https://prometheus.example.local', bearerTokenFile: '/run/secrets/t' }), true);
+  // the url is a base address only (path prefix allowed): a query or a fragment is refused, plain http or not
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090/prom/', plainHttpHost: 'prometheus.example.local' }), true);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090/?x=1', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090/#x', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090?', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(okp({ url: 'http://prometheus.example.local:9090#', plainHttpHost: 'prometheus.example.local' }), false);
+  assert.equal(ok('https://prometheus.example.local/prom?x=1'), false);
+  assert.equal(ok('http://127.0.0.1:9090/#x'), false);
+  const q = promConfigSchema.safeParse({ ...base, prometheus: { url: 'http://prometheus.example.local:9090/?x=1', plainHttpHost: 'prometheus.example.local' } });
+  assert.ok(!q.success && q.error.issues.some((i) => i.path.join('.') === 'prometheus.url'));
+  const msg = promConfigSchema.safeParse({ ...base, prometheus: { url: 'http://prometheus.example.local:9090', plainHttpHost: 'prometheus.example.local', bearerTokenFile: '/x' } });
+  assert.ok(!msg.success && msg.error.issues.some((i) => i.path.join('.') === 'prometheus.bearerTokenFile'));
   assert.equal(promConfigSchema.safeParse({ ...base, prometheus: { url: 'https://p.example.local' }, metrics: { cpu: { description: 'c', unit: '%', formulas: { nope: 'x{{{sel}}}' } } } }).success, false);
   assert.equal(promConfigSchema.safeParse({ ...base, prometheus: { url: 'https://p.example.local' }, metrics: { cpu: { description: 'c', unit: '%', formulas: { host: 'cpu_without_placeholder' } } } }).success, false);
+});
+
+test('client: path prefix kept, and a direct connection even when the global dispatcher is a proxy', async () => {
+  const seen: Array<{ url: string; auth: string | undefined }> = [];
+  const target = createServer((req, res) => {
+    seen.push({ url: String(req.url), auth: req.headers.authorization });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ status: 'success', data: { resultType: String(req.url).includes('/query_range') ? 'matrix' : 'vector', result: [] } }));
+  });
+  let proxied = 0;
+  const proxy = createServer((_req, res) => { proxied++; res.statusCode = 502; res.end(); });
+  proxy.on('connect', (_req, sock) => { proxied++; sock.destroy(); });
+  target.listen(0, '127.0.0.1'); proxy.listen(0, '127.0.0.1');
+  await Promise.all([once(target, 'listening'), once(proxy, 'listening')]);
+  const tport = (target.address() as AddressInfo).port;
+  const pport = (proxy.address() as AddressInfo).port;
+  const before = getGlobalDispatcher();
+  setGlobalDispatcher(new ProxyAgent(`http://127.0.0.1:${pport}`)); // what NODE_USE_ENV_PROXY=1 with HTTP_PROXY set does
+  try {
+    // control: a fetch without its own dispatcher now goes to the proxy
+    assert.equal((await undiciFetch(`http://127.0.0.1:${tport}/control`)).status, 502);
+    assert.equal(proxied, 1);
+    proxied = 0;
+    const cfg = promConfigSchema.parse({
+      common: commonConfig(tempDir()),
+      prometheus: { url: `http://127.0.0.1:${tport}/prom/` },
+      layers: { host: { description: 'hosts', label: 'instance', presence: 'up{{{sel}}}' } },
+      metrics: { cpu: { description: 'cpu', unit: '%', formulas: { host: 'cpu{{{sel}}}' } } },
+    });
+    const client = promClient(cfg);
+    const signal = new AbortController().signal;
+    assert.deepEqual(await client.instant('up', 1_700_000_000, signal), []);
+    assert.deepEqual(await client.range('up', 1_700_000_000, 1_700_003_600, 60, signal), []);
+    assert.equal(proxied, 0, 'the proxy never sees a request');
+    assert.deepEqual(seen.map((x) => x.url.split('?')[0]), ['/prom/api/v1/query', '/prom/api/v1/query_range']);
+    assert.ok(seen.every((x) => x.auth === undefined), 'no authorization header without a token');
+    const p = new URLSearchParams(seen[0]!.url.split('?')[1]);
+    assert.deepEqual([p.get('query'), p.get('time'), p.get('timeout')], ['up', '1700000000.000', '15s']);
+  } finally {
+    setGlobalDispatcher(before);
+    target.close(); proxy.close();
+  }
 });
 
 test('prometheus-metrics tools against a fake Prometheus', async (t) => {
