@@ -1,5 +1,8 @@
 // Prometheus HTTP API client (read endpoints only: query, query_range). Redirects are refused; the response size is capped;
-// errors become result codes without echoing source text beyond a short Prometheus error type.
+// errors become result codes without echoing source text beyond a short Prometheus error type. Every request goes straight to
+// the configured host: an explicit direct dispatcher, so a proxy that Node takes from the environment (NODE_USE_ENV_PROXY,
+// --use-env-proxy) or a global dispatcher set elsewhere is never used.
+import { Agent, fetch as undiciFetch } from 'undici';
 import { readSecretFile } from '../../../shared/src/config.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import type { PromConfig } from './config.ts';
@@ -15,13 +18,22 @@ export interface PromClient {
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-export function promClient(cfg: PromConfig, fetchImpl: Fetch = fetch): PromClient {
-  const base = cfg.prometheus.url.replace(/\/+$/, '');
+const direct = new Agent();
+/** fetch on a direct connection; the default transport of promClient */
+export const directFetch: Fetch = (url, init) =>
+  undiciFetch(url, { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher: direct }) as unknown as Promise<Response>;
+
+export function promClient(cfg: PromConfig, fetchImpl: Fetch = directFetch): PromClient {
+  const base = new URL(cfg.prometheus.url); // no query or fragment: the configuration refuses them
   const token = cfg.prometheus.bearerTokenFile ? readSecretFile(cfg.prometheus.bearerTokenFile, 'Prometheus token') : null;
   let last: string | null = null;
 
   async function call(path: string, params: Record<string, string>, expect: 'vector' | 'matrix', signal: AbortSignal): Promise<unknown[]> {
-    const url = base + path + '?' + new URLSearchParams({ ...params, timeout: Math.floor(cfg.prometheus.timeoutMs / 1000) + 's' }).toString();
+    const target = new URL(base.href);
+    target.pathname = base.pathname.replace(/\/+$/, '') + path;
+    target.search = new URLSearchParams({ ...params, timeout: Math.floor(cfg.prometheus.timeoutMs / 1000) + 's' }).toString();
+    target.hash = '';
+    const url = target.href;
     const timeout = AbortSignal.timeout(cfg.prometheus.timeoutMs);
     let res: Response;
     try {

@@ -11,17 +11,35 @@ const template = z.string().min(3).max(4000).refine((t) => t.includes('{{sel}}')
 export const promConfigSchema = z.object({
   common: commonSchema,
   prometheus: z.object({
-    /** https (certificate checked; a private CA via NODE_EXTRA_CA_CERTS); plain http only for a loopback host */
-    url: z.string().url().refine((u) => {
-      const p = new URL(u);
-      return p.protocol === 'https:' || (p.protocol === 'http:' && isLoopbackHost(p.hostname));
-    }, 'use https; plain http is accepted only for a loopback host'),
+    /** base address of Prometheus, with an optional path prefix (no query, no fragment). https (certificate checked; a private
+     *  CA via NODE_EXTRA_CA_CERTS); plain http only for a loopback host, or for the one host named in plainHttpHost */
+    url: z.string().url(),
+    /** opt-in: the host name of url, written again, to accept plain http to that non-loopback host. Nothing on the
+     *  connection is encrypted, so it is refused together with bearerTokenFile and with user info in the url. */
+    plainHttpHost: z.string().min(1).max(253).optional(),
     /** optional file with a bearer token for Prometheus */
     bearerTokenFile: z.string().optional(),
     timeoutMs: z.number().int().min(500).max(120_000).default(15_000),
     /** largest Prometheus response read, in bytes */
     maxResponseBytes: z.number().int().min(10_000).max(100_000_000).default(20_000_000),
-  }).strict(),
+  }).strict().superRefine((p, ctx) => {
+    const bad = (message: string, path: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    let u: URL;
+    try { u = new URL(p.url); } catch { return; } // the url check above reports it
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    // a base url only: the API path and the query parameters are added by the client
+    if (p.url.includes('?') || p.url.includes('#')) { bad('url is the base address only: no query (?) and no fragment (#)', 'url'); return; }
+    if (p.plainHttpHost !== undefined && !(u.protocol === 'http:' && !isLoopbackHost(host))) {
+      bad('plainHttpHost is only for a plain http url to a non-loopback host', 'plainHttpHost');
+      return;
+    }
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(host))) return;
+    if (u.protocol !== 'http:') { bad('use https; plain http is accepted only for a loopback host', 'url'); return; }
+    if (p.plainHttpHost === undefined) { bad('use https; plain http is accepted only for a loopback host, or for the host named in plainHttpHost', 'url'); return; }
+    if (p.plainHttpHost.toLowerCase() !== host) bad('plainHttpHost must be the host name of url', 'plainHttpHost');
+    if (p.bearerTokenFile !== undefined) bad('a bearer token is never sent over plain http to a non-loopback host', 'bearerTokenFile');
+    if (u.username !== '' || u.password !== '') bad('no user info in a plain http url', 'url');
+  }),
   layers: z.record(z.string().regex(KEY), z.object({
     description: z.string().min(1).max(200),
     /** the label that names a target in this layer (e.g. instance, host, vm) */

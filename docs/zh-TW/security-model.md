@@ -19,9 +19,11 @@
 <a id="prometheus-metrics"></a>
 ## prometheus-metrics
 
-- 只呼叫 `GET /api/v1/query` 與 `GET /api/v1/query_range`，拒絕重導向。
+- 只呼叫 `GET /api/v1/query` 與 `GET /api/v1/query_range`，拒絕重導向。每個請求都直接連到設定的主機，不會使用環境設定的代理（`NODE_USE_ENV_PROXY`、`--use-env-proxy`）。
+- `prometheus.url` 是基底位址，可以帶路徑前綴（例如 `http://prometheus.example.local:9090` 或 `https://gateway.example.local/prometheus`）；帶查詢字串（`?`）或片段（`#`）時，啟動會被拒絕。
 - PromQL 公式由部署者撰寫。呼叫端給的目標名稱只會以「跳脫過、前後錨定、不分大小寫的正規式」放進 label matcher；呼叫端的 `targets` 範圍另外加成一個 matcher，所以排行也看不到範圍外的目標。
 - 使用 `https` 並檢查憑證；純 `http` 只接受 loopback 主機。私有 CA 用 `NODE_EXTRA_CA_CERTS` 指定。
+- 需要明確開啟的例外：`prometheus.plainHttpHost` 指定一台可以用純 `http` 讀取的非 loopback 主機，值必須和 `prometheus.url` 的主機名稱相同。這條連線完全不加密，所以設定裡同時有 `prometheus.bearerTokenFile`，或 url 帶使用者資訊時，設定會被拒絕；server 啟動時也會寫一筆警告。純 `http` 也不保證內容完整：路徑上的任何人都能讀取或竄改回覆。只用在本來就不帶憑證、在可信任網路上讀取的 Prometheus。
 - 來源端必須關閉 Prometheus admin API；server 從不呼叫它。
 
 <a id="vmware-vcenter"></a>

@@ -134,6 +134,7 @@ docker run -d --name ops-mcp-prometheus-metrics --network container:prometheus \
 - Prometheus 容器重建後，MCP 容器也要重建：它還接在舊容器的網路上。
 - 已在 Linux 的 Docker Engine 29 與 Prometheus 3.16.0 上確認：`metric_stats` 透過 `http://127.0.0.1:9090` 從 Prometheus 容器取得資料。
 - 直接跑在主機上、不在容器裡的 Prometheus 不在此列：請讓它提供 https，憑證要讓 MCP server 驗得過。
+- 在別台主機上、只提供純 http、讀取時不帶憑證的 Prometheus，可以用 `prometheus.plainHttpHost` 指名允許（見 [security-model](security-model.md#prometheus-metrics)）；來源能提供 https 時，請優先用 https。
 
 <a id="python-updates"></a>
 ## 讓 Python 依賴保持更新
