@@ -15,5 +15,5 @@ ops-mcp-vmware-vcenter = "ops_mcp_vmware_vcenter.main:main"
 ops-mcp-shared = { workspace = true }
 
 [build-system]
-requires = ["uv_build==0.13.13"]
+requires = ["uv_build==0.13.14"]
 build-backend = "uv_build"
