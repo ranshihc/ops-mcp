@@ -94,6 +94,8 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
   const L = cfg.limits;
   const viewList = Object.entries(cfg.views).map(([id, v]) => `${id} (${v.label}: ${Object.keys(v.fields).filter((f) => !v.hiddenFields.includes(f)).join(', ')})`).join('; ');
   const relList = Object.entries(cfg.relations).map(([id, r]) => `${id} (${r.label})`).join('; ');
+  // the deployer's guide of each view, after the view list (a label is a short name; a guide may be a few sentences)
+  const guides = Object.entries(cfg.views).filter(([, v]) => v.guide).map(([id, v]) => ` About ${id}: ${v.guide}`).join('');
   const common = { system: SYSTEM, timeoutMs: L.toolTimeoutMs };
   const init = (ctx: ToolContext) => ({ requestId: ctx.requestId, system: SYSTEM, api: 'sql' });
   const tx = <T>(ctx: ToolContext, fn: (run: RunStatement) => Promise<T>) => db.readOnly(Math.min(L.statementTimeoutMs, ctx.remainingMs()), fn);
@@ -149,7 +151,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       name: 'list_assets',
       title: 'List assets of an inventory view',
       description: `List records of one inventory view with optional filters. Views: ${viewList}. `
-        + 'count is the exact number of matching records; use next_cursor (nextCursor) to page.',
+        + `count is the exact number of matching records; use next_cursor (nextCursor) to page.${guides}`,
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),
@@ -189,7 +191,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       ...common,
       name: 'count_assets',
       title: 'Count assets of an inventory view',
-      description: `Count records of one inventory view, optionally grouped by up to 2 fields. Views: ${viewList}.`,
+      description: `Count records of one inventory view, optionally grouped by up to 2 fields. Views: ${viewList}.${guides}`,
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),

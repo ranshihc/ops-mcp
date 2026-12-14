@@ -42,6 +42,9 @@ export const viewSchema = z.object({
   /** how complete the inventory is, when there is no sync status to tell */
   declaredCompleteness: z.enum(['full', 'unknown']).default('unknown'),
   completenessNote: z.string().max(200).optional(),
+  /** how to query the view, written for the model: the values a field holds, the filter that a usual question needs.
+   *  Shown in the descriptions of list_assets and count_assets, so the model reads it before it calls them */
+  guide: z.string().trim().min(1).max(600).optional(),
   sync: syncSchema.optional(),
 }).strict();
 

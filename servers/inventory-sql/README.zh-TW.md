@@ -40,6 +40,8 @@
 
 見 `config.example.json`。主要區塊：`database`（連線、`passwordFile`、`ssl`）、`schema`、`views`、`relations`、`history`、`limits`，以及共用的 `common` 區塊。呼叫端範圍的種類：`views`（view id、relation id 與 `history`）。
 
+view 的 `label`（最多 80 字元）是它在 tool 說明裡的名稱；選用的 `guide`（最多 600 字元）告訴模型怎麼查這個 view，例如欄位的值、一般問題需要的篩選，會加在 `list_assets` 與 `count_assets` 的說明裡。每個呼叫端看到的說明都一樣，不論它能讀哪些 view。`guide` 需要 v0.1.0-rc.3 以上：v0.1.0-rc.2 遇到它會拒絕啟動，執行或回退到 rc.2 前要從每個 view 移除 `guide`。見[給模型的建議](../../docs/zh-TW/model-guidance.md#view-guide)。
+
 <a id="permissions"></a>
 ## 權限
 

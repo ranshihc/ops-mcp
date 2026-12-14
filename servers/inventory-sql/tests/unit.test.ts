@@ -61,6 +61,30 @@ test('config: identifiers must be plain SQL identifiers; view ids must be distin
   assert.equal(inventoryConfigSchema.safeParse(db('127.0.0.1', 'disable')).success, true);
 });
 
+test('config: a view guide is checked and shown in the list and count descriptions only', () => {
+  const base = { common: cfg.common, database: cfg.database };
+  const view = (guide?: unknown) => ({ object: 'v', label: 'v', key: 'id', fields: { id: 'string' }, ...(guide === undefined ? {} : { guide }) });
+  assert.equal(inventoryConfigSchema.safeParse({ ...base, views: { v: view('g'.repeat(600)) } }).success, true);
+  assert.equal(inventoryConfigSchema.safeParse({ ...base, views: { v: view('g'.repeat(601)) } }).success, false);
+  assert.equal(inventoryConfigSchema.safeParse({ ...base, views: { v: view('   ') } }).success, false);
+  assert.equal(inventoryConfigSchema.safeParse({ ...base, views: { v: view(3) } }).success, false);
+  const GUIDE = 'state is "up" or "down"; for current rows filter {"field":"kept","op":"eq","value":"yes"}.';
+  const parsed = inventoryConfigSchema.parse({ ...base, views: { a: view(` ${GUIDE} `), b: view(), c: view('second guide.') } });
+  const byName = Object.fromEntries(inventoryTools(parsed, fakeDb(() => [])).map((t) => [t.name, t.description]));
+  for (const n of ['list_assets', 'count_assets']) {
+    assert.ok(byName[n]!.includes(` About a: ${GUIDE}`), n);   // trimmed, prefixed with the view id
+    assert.ok(byName[n]!.endsWith(' About c: second guide.'), n);
+    assert.ok(!byName[n]!.includes('About b:'), n);
+  }
+  const others = Object.keys(byName).filter((n) => n !== 'list_assets' && n !== 'count_assets');
+  assert.ok(others.includes('resolve_asset'));
+  for (const n of others) assert.ok(!byName[n]!.includes('About a:'), n);
+  // without any guide the descriptions are as before
+  const plain = Object.fromEntries(inventoryTools(inventoryConfigSchema.parse({ ...base, views: { b: view() } }), fakeDb(() => [])).map((t) => [t.name, t.description]));
+  assert.ok(plain.count_assets!.endsWith('Views: b (v: id).'));
+  assert.ok(plain.list_assets!.endsWith('use next_cursor (nextCursor) to page.'));
+});
+
 test('sync completeness: full, partial, unknown', () => {
   const now = Date.parse('2026-01-10T00:00:00Z');
   const ok = { scope: 'a', state: 'success', completed_at: '2026-01-09T00:00:00Z', active: true };

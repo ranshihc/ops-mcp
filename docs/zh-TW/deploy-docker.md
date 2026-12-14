@@ -19,6 +19,7 @@ docker build -f servers/inventory-sql/Dockerfile --build-arg VERSION=0.1.0 -t op
 - 容器讀取 `OPS_MCP_CONFIG` 指定的 JSON 檔（預設 `/config/config.json`）。請從 `servers/<server>/config.example.json` 開始改。
 - `common` 區塊每個 server 都一樣：`listen`、`cursorKeyFile`、`cursorTtlSeconds`、`auditFile`、`maxResponseBytes`、`disabledTools`、`callers`。
 - 設定不合法時 server 啟動就停止，並印出有問題的欄位路徑（不印值）。
+- `config.example.json` 要用和映像同一版的。較新的範例可能含有舊映像不認得的設定，啟動時會被拒絕：`inventory-sql` 的 view `guide` 需要 v0.1.0-rc.3 以上。要執行或回退到較舊的映像前，先把設定換回那一版接受的內容（v0.1.0-rc.2：從每個 view 移除 `guide`）。
 
 <a id="secrets"></a>
 ## 機密
