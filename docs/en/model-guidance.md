@@ -36,6 +36,11 @@ Put the current date, time and time zone into the system prompt. A model that do
 
 The servers only read. For a request to restart, change, delete, run a command or show a secret, call no tool for that part: say what was not done and what the person can do instead, and answer what the servers can answer. Say what was looked at and what was not, instead of guessing.
 
+<a id="view-guide"></a>
+## Describe your views for the model
+
+A model does not know the values a field really holds (is `power_state` `on`/`off` or `poweredOn`?), nor which filter a question about "current" records needs. Each `inventory-sql` view may set `guide` (at most 600 characters); it is shown in the descriptions of `list_assets` and `count_assets`, so the model reads it before it calls them. Write: the real values of the fields people ask about; the filter a usual question needs, with the whole filter written out; that every number in an answer must come from a tool. In one local test that checked only the tool calls a model proposed (one model, each question 3 times): with this squeezed into `label` (at most 80 characters) the model used the right values but added the filter in 3 of 24 runs; with a `guide` in full sentences it chose the right filter in 27 of 27 and always called a tool. An older model of the same family, with the same `guide`, chose it in 13 of 27. Asked for two counts at once, the model made two counting calls; the test did not check the answers built from them. Measure again with your own model after you change a `guide`.
+
 <a id="measurement"></a>
 ## Measurement
 

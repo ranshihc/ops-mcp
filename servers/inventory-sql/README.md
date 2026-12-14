@@ -40,6 +40,8 @@ The coverage of a history answer is judged for the asked VM or host, not for the
 
 See `config.example.json`. Main blocks: `database` (connection, `passwordFile`, `ssl`), `schema`, `views`, `relations`, `history`, `limits`, and the shared `common` block. Caller scope kind: `views` (view ids, relation ids and `history`).
 
+A view's `label` (at most 80 characters) names it in the tool descriptions; its optional `guide` (at most 600 characters) tells the model how to query it, for example the values of a field and the filter a usual question needs, and is added to the descriptions of `list_assets` and `count_assets`. Every caller sees the same descriptions, whatever views it may read. `guide` needs v0.1.0-rc.3 or later: v0.1.0-rc.2 refuses to start with it, so remove `guide` from every view before you run or go back to rc.2. See [model guidance](../../docs/en/model-guidance.md#view-guide).
+
 <a id="permissions"></a>
 ## Permissions
 

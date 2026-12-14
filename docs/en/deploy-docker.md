@@ -19,6 +19,7 @@ When pulling a published image, pin it by digest (`image@sha256:...`) and compar
 - The container reads the JSON file named by `OPS_MCP_CONFIG` (default `/config/config.json`). Start from `servers/<server>/config.example.json`.
 - The `common` block is the same for every server: `listen`, `cursorKeyFile`, `cursorTtlSeconds`, `auditFile`, `maxResponseBytes`, `disabledTools`, `callers`.
 - An invalid configuration stops the server at start, printing the field paths that are wrong (not their values).
+- Take `config.example.json` from the same release as the image. A newer example can hold settings an older image rejects at start: the view `guide` of `inventory-sql` needs v0.1.0-rc.3 or later. Before you run or go back to an older image, go back to a configuration that release accepts (for v0.1.0-rc.2, remove `guide` from every view).
 
 <a id="secrets"></a>
 ## Secrets

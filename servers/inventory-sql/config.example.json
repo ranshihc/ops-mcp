@@ -31,6 +31,7 @@
       "nameFields": ["vm_name"],
       "ipFields": ["ip"],
       "freshness": { "field": "last_seen", "staleDays": 3 },
+      "guide": "power_state is \"on\" or \"off\". For running VMs filter {\"field\":\"power_state\",\"op\":\"eq\",\"value\":\"on\"}. Every number in an answer must come from a tool call; never estimate a count.",
       "sync": { "object": "sync_status", "rowScopeField": "scope", "scopeField": "scope", "stateField": "last_state", "successValue": "success", "completedAtField": "last_complete_at", "activeField": "active", "withinDays": 3 }
     },
     "hosts": {
