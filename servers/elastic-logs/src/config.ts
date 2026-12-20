@@ -51,6 +51,12 @@ const linuxSchema = z.object({
   messageField: field('message'),
   /** an account matching this is searched by the phrase "for <account> from" (it narrows the read); any other account is found by the program */
   accountPhrase: z.string().min(1).max(100).default('^[A-Za-z0-9_]+$'),
+  /**
+   * NetBIOS domain names the hosts write before an account in an sshd line (DOMAIN\jdoe). A plain account name also reads and
+   * counts the lines "for <domain>\<account> from" of these domains; an account asked with one of them reads only its own lines.
+   * A line without a domain stays what it is (it may be a local account): never taken as one of these domains.
+   */
+  accountDomains: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$/)).max(10).default([]),
   /** a successful sshd logon line: groups 1 method, 2 account, 3 source address */
   regex: z.string().min(1).max(300).default('Accepted (\\S+) for (\\S+) from (\\S+) port \\d+'),
   /** records read per page, and most records read for one question (more is reported as an incomplete read) */

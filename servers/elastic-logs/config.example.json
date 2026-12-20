@@ -42,6 +42,7 @@
       "ipField": "host.ip",
       "messageField": "message",
       "accountPhrase": "^[A-Za-z0-9_]+$",
+      "accountDomains": [],
       "regex": "Accepted (\\S+) for (\\S+) from (\\S+) port \\d+",
       "pageSize": 500,
       "maxRecords": 5000,
