@@ -426,6 +426,42 @@ test('linux by account: a plain name counts only the name itself or <configured 
   } finally { await env.close(); }
 });
 
+test('linux: sshd writes a backslash of the account twice (OpenSSH escapes its log); the program reads DOMAIN\\\\jdoe as DOMAIN\\jdoe', async () => {
+  const line = (acct: string) => `Dec  1 10:00:00 web-01 sshd[123]: Accepted password for ${acct} from 192.0.2.1 port 22 ssh2`;
+  const docs = [
+    sshDoc({ time: T(9), host: 'web-01', account: 'x', message: line('EXAMPLE\\\\jdoe') }),
+    sshDoc({ time: T(9, 1), host: 'web-01', account: 'x', message: line('example\\\\JDOE') }),
+    sshDoc({ time: T(9, 2), host: 'web-01', account: 'x', message: line('jdoe') }),
+    sshDoc({ time: T(9, 3), host: 'web-01', account: 'x', message: line('OTHER\\\\jdoe') }),
+    sshDoc({ time: T(9, 4), host: 'web-01', account: 'x', message: line('EXAMPLE\\\\j\\040doe') }),
+  ];
+  const env = await setup(docs, { noWindows: true, linux: { accountDomains: ['EXAMPLE'] } });
+  try {
+    // a plain name: the name itself and the escaped EXAMPLE\jdoe of the configured domain, every line read and parsed
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision], [3, 'exact']);
+    const s = summary(r, 'linux');
+    assert.deepEqual([s.retrieved, s.matched, s.otherRecords], [3, 3, 0], 'OTHER\\jdoe and the octal escape are not candidates at the source');
+    const accts = facts(r).filter((f) => f.kind === 'logon_event').map((f) => f.account);
+    assert.deepEqual(accts.sort(), ['EXAMPLE\\jdoe', 'example\\JDOE', 'jdoe'], 'the account as sshd named it, one backslash');
+    // the account with its domain: the two escaped lines are confirmed, the plain line is the same name only
+    const d = await env.call('logons_by_account', byAccount('EXAMPLE\\jdoe'));
+    assert.deepEqual([d.count.value, d.count.precision, summary(d, 'linux').sameNameOnly], [2, 'lower_bound', 1]);
+    // another domain is another account: its own escaped line confirmed, the plain line the same name only
+    const o = await env.call('logons_by_account', byAccount('OTHER\\jdoe'));
+    assert.deepEqual([o.count.value, summary(o, 'linux').matched, summary(o, 'linux').sameNameOnly], [1, 2, 1]);
+  } finally { await env.close(); }
+  // a host's accounts are listed as sshd named them, with one backslash
+  const env2 = await setup(docs, { noWindows: true, linux: { accountDomains: ['EXAMPLE'] } });
+  try {
+    const h = await env2.call('logons_by_host', byHost('web-01'));
+    const accts = facts(h).filter((f) => f.kind === 'logon_event').map((f) => f.account);
+    assert.ok(accts.includes('EXAMPLE\\jdoe') && accts.includes('OTHER\\jdoe') && !accts.some((a) => a.includes('\\\\')), accts.join(' '));
+    // any other escape is left as written (an octal \040 is not undone), so it never passes for the name
+    assert.ok(accts.includes('EXAMPLE\\j\\040doe'), accts.join(' '));
+  } finally { await env2.close(); }
+});
+
 test('linux config: a line domain is a NetBIOS name', () => {
   const base = { common: commonConfig(tempDir()), elastic: { url: 'https://es.example.local:9200', apiKeyFile: '/run/secrets/k' } };
   for (const bad of ['example.local', 'EX\\AMPLE', '', 'A234567890123456', '-EX']) {

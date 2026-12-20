@@ -398,6 +398,14 @@ function recordDomain(a: string): { d: string; kind: 'dns' | 'nb' | 'upn' } | nu
 
 const cap = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
 
+/**
+ * The account as sshd named it. OpenSSH escapes its syslog message (strnvis without VIS_NOSLASH), so a backslash of the account
+ * is written twice: DOMAIN\jdoe is logged as DOMAIN\\jdoe (seen on hosts joined through an AD bridge). Only that
+ * pair is undone; any other escape (an octal \ooo of a byte, \t) is left as written, so such a name never passes for another.
+ * A single backslash, of a source that does not escape, stays as it is.
+ */
+export const sshdAccount = (a: string): string => a.replace(/\\\\/g, '\\');
+
 export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs: readonly string[], listShown: number): SourcePart {
   const re = new RegExp(l.regex);
   const first = read.reads.find((p) => p !== null) ?? null;
@@ -438,7 +446,7 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
       const m = re.exec(cap(String(pick(h._source, l.messageField) ?? ''), 2000));
       if (!m || m[2] === undefined) { unparsed++; continue; }
       const method = cap(String(m[1] ?? ''), 32);
-      const acct = cap(m[2], 128);
+      const acct = cap(sshdAccount(m[2]), 128);
       const from = cap(String(m[3] ?? ''), 64);
       const hostRaw = pick(h._source, l.hostField);
       const host = hostRaw === undefined || hostRaw === null || hostRaw === '' ? null : cap(String(hostRaw), 253);

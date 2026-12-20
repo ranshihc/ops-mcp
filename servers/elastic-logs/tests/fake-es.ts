@@ -84,10 +84,18 @@ function matches(doc: Doc, q: any): boolean {
     }
     // an analyzed text field: a word of the query is a word of the text (any case)
     case 'match': return vs.some((v) => String(v).toLowerCase().split(/[^a-z0-9]+/).includes(String(arg).toLowerCase()));
-    case 'match_phrase': return vs.some((v) => String(v).toLowerCase().includes(String(arg).toLowerCase()));
+    // a phrase of an analyzed text field: its words in a row among the words of the text, as the standard tokenizer splits
+    // them (a backslash, a colon or a bracket is no part of a word, so "for D\jdoe from" and "for D\\jdoe from" are the
+    // same words; a dot between letters or digits is part of one)
+    case 'match_phrase': {
+      const q = words(String(arg));
+      return q.length > 0 && vs.some((v) => { const w = words(String(v)); return w.some((_, i) => q.every((x, k) => w[i + k] === x)); });
+    }
     default: throw new Error('fake ES: unsupported query ' + kind);
   }
 }
+
+const words = (t: string): string[] => (t.toLowerCase().match(/[\p{L}\p{N}_]+(?:[.'][\p{L}\p{N}_]+)*/gu) ?? []);
 
 function runAggs(docs: Doc[], aggs: Record<string, any>, opts: FakeEs['opts']): Record<string, unknown> {
   const out: Record<string, unknown> = {};
