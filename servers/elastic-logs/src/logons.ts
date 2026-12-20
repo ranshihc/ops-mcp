@@ -174,20 +174,35 @@ export function winObserveBody(w: WindowsRules, ask: LogonAsk): Query {
 }
 
 /**
- * The sshd lines worth reading. A plain account name of plain characters narrows the read to the lines that name it as
- * "for <account> from"; a line that writes the account with a domain or realm is then not a candidate (the answer says so).
- * An account asked with a domain or as a user principal name is never narrowed: the program matches every accepted line.
+ * The domains an account is read with when the read is narrowed (null: not narrowed; the program matches every accepted line).
+ * A plain account name of plain characters narrows the read to the lines "for <account> from" and, for each configured line
+ * domain (accountDomains), "for <domain>\<account> from"; a line that writes it with another domain or a realm is then not a
+ * candidate (the answer says so). An account asked with one of the configured domains reads its own lines and the lines without
+ * a domain (the same name only); a line of another domain or notation would never count for it. Any other account asked with a
+ * domain or as a user principal name is not narrowed.
  */
-export function accountNarrowed(l: LinuxRules, ask: LogonAsk): boolean {
-  if (ask.direction !== 'by_account') return false;
+export function narrowDomains(l: LinuxRules, ask: LogonAsk): string[] | null {
+  if (ask.direction !== 'by_account') return null;
   const a = ask.account as AccountAsk;
-  return a.domain === null && a.upn === null && new RegExp(l.accountPhrase).test(a.name);
+  if (a.upn !== null || !new RegExp(l.accountPhrase).test(a.name)) return null;
+  // each domain once, in its configured spelling (the source and the program compare without regard to case)
+  const known = l.accountDomains.filter((d, i, all) => all.findIndex((x) => x.toLowerCase() === d.toLowerCase()) === i);
+  if (a.domain === null) return known;
+  const asked = known.find((d) => d.toLowerCase() === (a.domain as string).toLowerCase());
+  return asked === undefined ? null : [asked];
 }
 
 function linQuery(l: LinuxRules, ask: LogonAsk): Query {
   const f: Query[] = [range(l.timeField, ask.window), { match_phrase: { [l.messageField]: 'Accepted' } }, { match_phrase: { [l.messageField]: 'sshd' } }];
+  const doms = narrowDomains(l, ask);
   if (ask.direction === 'by_host') f.push(hostQuery(ask.host as string, l.hostField, l.ipField, ask.exactHost));
-  else if (accountNarrowed(l, ask)) f.push({ match_phrase: { [l.messageField]: `for ${(ask.account as AccountAsk).name} from` } });
+  else if (doms !== null) {
+    const n = (ask.account as AccountAsk).name;
+    const phrases = [`for ${n} from`, ...doms.map((d) => `for ${d}\\${n} from`)];
+    f.push(phrases.length === 1
+      ? { match_phrase: { [l.messageField]: phrases[0] } }
+      : { bool: { should: phrases.map((p) => ({ match_phrase: { [l.messageField]: p } })), minimum_should_match: 1 } });
+  }
   return { bool: { filter: f } };
 }
 
@@ -404,6 +419,15 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
   const askUpn = byAccount && ask.account?.upn ? ask.account.upn.toLowerCase() : null;
   const askD = askDom ?? askUpn;
   const askKind = askUpn ? 'upn' : askDom ? prefixKind(askDom) : null;
+  const doms = narrowDomains(l, ask);
+  // a plain name read through the phrases of configured line domains: the phrase only selects candidates, the account the
+  // line actually names must be the name itself or <configured domain>\<name> (the same text in any case); anything else is
+  // another record, never counted (P1-02)
+  const literal = byAccount && askD === null && doms !== null && doms.length > 0
+    ? new Set([want as string, ...doms.map((d) => `${d}\\${want}`.toLowerCase())]) : null;
+  // an account asked with a configured domain is read through two phrases only: a same-name record written in another notation
+  // (a DNS domain or a realm) is not read, so it cannot be known that there is none (P1-01)
+  const otherNotationsUnread = askD !== null && doms !== null;
   for (const p of read.reads) {
     if (!p || !p.parsed) continue;
     for (const h of p.hits) {
@@ -420,6 +444,7 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
       const host = hostRaw === undefined || hostRaw === null || hostRaw === '' ? null : cap(String(hostRaw), 253);
       const time = pick(h._source, l.timeField);
       if (byAccount && acct.toLowerCase() !== want && acctOf(acct) !== want) { otherRecords++; continue; }
+      if (literal && !literal.has(acct.toLowerCase())) { otherRecords++; continue; }
       let same = false;
       if (askD !== null) {
         const d = recordDomain(acct);
@@ -451,7 +476,7 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
   const totalsAgree = totals.every((t) => t === totals[0]);
   const complete = read.pit && !anyFail && !capped && !stopped && !read.stalled && totalsAgree && candidates !== null && retrieved === candidates;
   const readAll = complete && unparsed === 0;
-  const exact = readAll && nameOnly === 0;
+  const exact = readAll && nameOnly === 0 && !otherNotationsUnread;
   const identity = askDom ? `${ask.account?.domain}\\${ask.account?.name}` : askUpn ? `${ask.account?.name}@${ask.account?.upn}` : null;
   const why: string[] = [];
   if (!read.pit) why.push('no consistent read view could be opened, so paged results are only a lower bound');
@@ -468,7 +493,9 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
   const isDc = (h: string) => dcs.some((d) => d.toLowerCase() === shortName(h));
   const facts: Fact[] = [{
     kind: 'logon_summary', source: 'linux', direction: ask.direction, matched, candidates, retrieved, duplicates: dup, otherRecords, unparsed,
-    eventsListed: Math.min(detail.length, listShown), complete: exact, consistentView: read.pit, capped, stopped, reasons: why, narrowedBySource: !byAccount || accountNarrowed(l, ask),
+    eventsListed: Math.min(detail.length, listShown), complete: exact, consistentView: read.pit, capped, stopped, reasons: why, narrowedBySource: !byAccount || doms !== null,
+    ...(doms !== null && doms.length ? { domainsRead: doms } : {}),
+    ...(otherNotationsUnread ? { otherNotationsRead: false } : {}),
     ...(identity ? { identity, sameNameOnly: nameOnly, everyRecordParsed: readAll } : {}),
     ...(!byAccount ? { targetIsDomainController: isDc(ask.host as string) } : {}),
   }];
@@ -482,11 +509,20 @@ export function assembleLinux(l: LinuxRules, ask: LogonAsk, read: LinuxRead, dcs
   const limitations: string[] = [];
   if (!readAll && why.length) limitations.push(`Linux: the successful-logon records are not complete: ${why.join('; ')}`);
   if (nameOnly) limitations.push(`Linux: ${nameOnly} records name the account without a domain or in a notation that cannot be matched (a NetBIOS name and a realm have no configured map): they are the same NAME ${ask.account?.name} only, so they cannot be confirmed as ${identity}; they are listed as same-name records and not counted`);
-  if (accountNarrowed(l, ask)) limitations.push(`Linux: only lines that name the account as "for ${ask.account?.name} from" were read; a line that writes it with a domain or realm (DOMAIN\\${ask.account?.name}, ${ask.account?.name}@realm) is not counted. Ask as DOMAIN\\account or account@realm to read every accepted line and match them`);
+  // a plain name narrowed by the phrase leaves out the lines of other domains and realms; an account asked with a configured
+  // domain leaves out the same-name lines of other notations, so its count is only the confirmed logons of the lines read
+  if (otherNotationsUnread) limitations.push(`Linux: only lines that write the account as "for ${ask.account?.name} from" or "for ${doms?.[0]}\\${ask.account?.name} from" were read; a line that writes the same name in another notation (a DNS domain or a realm) was not read, so same-name records of that kind are not known. The count is the confirmed logons of ${identity} among the lines read (a lower bound)`);
+  if (doms !== null && askD === null) {
+    const n = ask.account?.name;
+    limitations.push(doms.length === 0
+      ? `Linux: only lines that name the account as "for ${n} from" were read; a line that writes it with a domain or realm (DOMAIN\\${n}, ${n}@realm) is not counted. Ask as DOMAIN\\account or account@realm to read every accepted line and match them`
+      : `Linux: only lines that name the account as "for ${n} from" or with the domain ${doms.join(', ')} ("for ${doms[0]}\\${n} from") were read and counted; a line that writes it with another domain or a realm (OTHER\\${n}, ${n}@realm) is not counted`);
+  }
   if (read.pit && read.closed === false) limitations.push(`the read view was not closed; it expires by itself after ${l.pitKeepAlive}`);
   if (list.length > shown.length) limitations.push(`Linux: ${list.length} rows found, ${shown.length} listed (listShown); the counts cover all records read`);
   if (detail.length > listShown) limitations.push(`Linux: ${detail.length} records matched, the newest ${listShown} are listed one by one (listShown); the counts cover all records read`);
-  const value = exact ? matched : (retrieved || matched) ? matched - nameOnly : null;
+  // a whole read of a narrowed set with no confirmed record is a confirmed zero, still a lower bound (other notations unread)
+  const value = exact ? matched : (retrieved || matched || readAll) ? matched - nameOnly : null;
   const times = list.map((r) => r.last).filter((t): t is string => !!t).sort();
   return {
     source: 'linux', status: 'ok', error: null, facts,

@@ -310,6 +310,131 @@ test('linux by account with a domain: records without a domain are the same name
   } finally { await env.close(); }
 });
 
+/** linuxDocs plus lines that write the account with a domain: 3 + 2 of the configured domain (in two cases), and lines of another
+ * domain, a realm and another account of the configured domain */
+function domainDocs(): Doc[] {
+  return [
+    ...linuxDocs(),
+    ...rep(3, (i) => sshDoc({ time: T(13, i), host: 'web-01', account: 'EXAMPLE\\jdoe' })),
+    ...rep(2, (i) => sshDoc({ time: T(14, i), host: 'db-01', account: 'example\\jdoe' })),
+    sshDoc({ time: T(15), host: 'web-01', account: 'OTHER\\jdoe' }),
+    sshDoc({ time: T(15, 1), host: 'web-01', account: 'jdoe@example.local' }),
+    sshDoc({ time: T(15, 2), host: 'web-01', account: 'EXAMPLE\\jdoe2' }),
+  ];
+}
+const pitQuery = (env: Env) => JSON.stringify(env.fake.log.find((l) => l.body?.pit)?.body.query);
+
+test('linux by account: a plain name also reads and counts the lines of a configured line domain, nothing else', async () => {
+  const env = await setup(domainDocs(), { noWindows: true, linux: { accountDomains: ['EXAMPLE', 'example'] } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision], [34, 'exact']);
+    assert.deepEqual(rows(r, 'linux').map((x) => [x.host, x.logons]), [['web-01', 28], ['db-01', 6]]);
+    const s = summary(r, 'linux');
+    assert.deepEqual([s.narrowedBySource, s.domainsRead, s.retrieved, s.otherRecords], [true, ['EXAMPLE'], 34, 0], 'one phrase per domain, each domain once');
+    assert.ok(pitQuery(env).includes('for jdoe from') && pitQuery(env).includes('for EXAMPLE\\\\jdoe from'));
+    assert.ok(r.limitations.some((l) => /with the domain EXAMPLE .*another domain or a realm/.test(l)));
+    assert.ok(!r.limitations.some((l) => /same NAME/.test(l)), 'a plain name is not an identity: every line of the name counts');
+  } finally { await env.close(); }
+});
+
+test('linux by account: without line domains a plain name reads one phrase, as before', async () => {
+  const env = await setup(domainDocs(), { noWindows: true });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision], [29, 'exact']);
+    const q = JSON.parse(pitQuery(env));
+    assert.deepEqual(q.bool.filter[3], { match_phrase: { message: 'for jdoe from' } });
+    assert.equal(summary(r, 'linux').domainsRead, undefined);
+  } finally { await env.close(); }
+});
+
+test('linux by account: an account asked with a configured line domain reads only its own lines and the same name', async () => {
+  const env = await setup(domainDocs(), { noWindows: true, linux: { accountDomains: ['EXAMPLE'] } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('example\\jdoe'));
+    // confirmed: the 5 EXAMPLE lines; the 29 lines without a domain are the same name only; another domain or a realm is not read
+    assert.deepEqual([r.count.value, r.count.precision], [5, 'lower_bound']);
+    const s = summary(r, 'linux');
+    assert.deepEqual([s.narrowedBySource, s.domainsRead, s.sameNameOnly, s.retrieved, s.otherRecords], [true, ['EXAMPLE'], 29, 34, 0]);
+    assert.ok(r.limitations.some((l) => /same NAME/.test(l)));
+    assert.ok(!r.limitations.some((l) => /only lines that name the account/.test(l)), 'the note of a plain name is not given');
+    assert.equal(s.otherNotationsRead, false);
+    assert.ok(r.limitations.some((l) => /another notation .*not read.*lower bound/.test(l)));
+    // a domain that is not configured reads every accepted line, as before
+    const r2 = await env.call('logons_by_account', byAccount('OTHER\\jdoe'));
+    assert.equal(r2.count.value, 1);
+    assert.equal(summary(r2, 'linux').narrowedBySource, false);
+    // a realm is never narrowed
+    assert.equal(summary(await env.call('logons_by_account', byAccount('jdoe@example.local')), 'linux').narrowedBySource, false);
+  } finally { await env.close(); }
+});
+
+test('linux by account: a configured domain account never claims exact while other notations are unread (P1-01)', async () => {
+  const three = [
+    sshDoc({ time: T(9), host: 'web-01', account: 'EXAMPLE\\jdoe' }),
+    sshDoc({ time: T(9, 1), host: 'web-01', account: 'jdoe@example.local' }),
+    sshDoc({ time: T(9, 2), host: 'web-01', account: 'example.local\\jdoe' }),
+  ];
+  for (const [docs, confirmed] of [[three, 1], [three.slice(1), 0]] as const) {
+    const env = await setup([...docs], { noWindows: true, linux: { accountDomains: ['EXAMPLE'] } });
+    try {
+      const r = await env.call('logons_by_account', byAccount('EXAMPLE\\jdoe'));
+      assert.deepEqual([r.count.value, r.count.precision, r.status], [confirmed, 'lower_bound', 'partial'], `${confirmed}`);
+      const s = summary(r, 'linux');
+      assert.deepEqual([s.complete, s.otherNotationsRead, s.domainsRead, s.retrieved], [false, false, ['EXAMPLE'], confirmed]);
+      assert.equal(r.coverage.source, 'partial');
+      assert.ok(r.limitations.some((l) => /another notation .*not read.*lower bound/.test(l)));
+      const q = JSON.parse(pitQuery(env));
+      assert.deepEqual(q.bool.filter[3].bool.should.map((x: any) => x.match_phrase.message), ['for jdoe from', 'for EXAMPLE\\jdoe from'], 'still two phrases only');
+    } finally { await env.close(); }
+  }
+  // the same records without configured domains: every accepted line read, the other notations are same-name records
+  const env = await setup([...three], { noWindows: true });
+  try {
+    const r = await env.call('logons_by_account', byAccount('EXAMPLE\\jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision, summary(r, 'linux').sameNameOnly], [1, 'lower_bound', 2]);
+  } finally { await env.close(); }
+  // a read cut by the record limit stays a lower bound and says why
+  const many = rep(15, (i) => sshDoc({ time: T(10, i), host: 'web-01', account: 'EXAMPLE\\jdoe' }));
+  const env2 = await setup(many, { noWindows: true, linux: { accountDomains: ['EXAMPLE'], maxRecords: 10 } });
+  try {
+    const r = await env2.call('logons_by_account', byAccount('EXAMPLE\\jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision, summary(r, 'linux').capped], [10, 'lower_bound', true]);
+    assert.ok(r.limitations.some((l) => /read limit/.test(l)));
+  } finally { await env2.close(); }
+});
+
+test('linux by account: a plain name counts only the name itself or <configured domain>\\name as the line writes it (P1-02)', async () => {
+  const line = (acct: string, ctx: string) => `Dec  1 10:00:00 web-01 sshd[123]: Accepted publickey for ${acct} from 192.0.2.1 port 22 ssh2, context ${ctx} cached info`;
+  const docs = [
+    sshDoc({ time: T(9), host: 'web-01', account: 'EXAMPLE\\jdoe' }),
+    sshDoc({ time: T(9, 1), host: 'web-01', account: 'x', message: line('OTHER\\jdoe', 'for EXAMPLE\\jdoe from') }),
+    sshDoc({ time: T(9, 2), host: 'web-01', account: 'x', message: line('EXAMPLE2\\jdoe', 'for EXAMPLE\\jdoe from') }),
+    sshDoc({ time: T(9, 3), host: 'web-01', account: 'x', message: line('jdoe@example.local', 'for jdoe from') }),
+    sshDoc({ time: T(9, 4), host: 'web-01', account: 'x', message: line('Example\\JDOE', 'none') }),
+  ];
+  const env = await setup(docs, { noWindows: true, linux: { accountDomains: ['EXAMPLE'] } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([r.count.value, r.count.precision], [2, 'exact'], 'EXAMPLE\\jdoe and Example\\JDOE (any case)');
+    const s = summary(r, 'linux');
+    assert.deepEqual([s.retrieved, s.matched, s.otherRecords], [5, 2, 3]);
+    const accts = facts(r).filter((f) => f.kind === 'logon_event').map((f) => f.account);
+    assert.deepEqual(accts.sort(), ['EXAMPLE\\jdoe', 'Example\\JDOE']);
+  } finally { await env.close(); }
+});
+
+test('linux config: a line domain is a NetBIOS name', () => {
+  const base = { common: commonConfig(tempDir()), elastic: { url: 'https://es.example.local:9200', apiKeyFile: '/run/secrets/k' } };
+  for (const bad of ['example.local', 'EX\\AMPLE', '', 'A234567890123456', '-EX']) {
+    assert.throws(() => elasticConfigSchema.parse({ ...base, logon: { linux: { index: 'filebeat-*', accountDomains: [bad] } } }), z.ZodError, bad);
+  }
+  const ok = elasticConfigSchema.parse({ ...base, logon: { linux: { index: 'filebeat-*', accountDomains: ['EXAMPLE', 'EX_2-B'] } } });
+  assert.deepEqual(ok.logon?.linux?.accountDomains, ['EXAMPLE', 'EX_2-B']);
+  assert.deepEqual(elasticConfigSchema.parse({ ...base, logon: { linux: { index: 'filebeat-*' } } }).logon?.linux?.accountDomains, []);
+});
+
 test('linux: more records than the read limit is a lower bound, cut by rows', async () => {
   const env = await setup(linuxDocs(), { noWindows: true, linux: { maxRecords: 20 } });
   try {
