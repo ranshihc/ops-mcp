@@ -3,12 +3,12 @@
 # Node runs the TypeScript sources directly (type stripping); nothing is compiled. Only the paths below are copied.
 # The base image is the current Node LTS pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
 # A private CA for the domain controllers is added with NODE_EXTRA_CA_CERTS (mount the PEM file); certificate checks stay on.
-FROM node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS deps
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 
-FROM node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="ops-mcp-windows-ad" \
       org.opencontainers.image.description="ops-mcp windows-ad: read-only MCP server" \
