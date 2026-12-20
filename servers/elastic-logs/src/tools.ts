@@ -8,7 +8,7 @@ import { ToolError } from '../../../shared/src/errors.ts';
 import { isIpv4, nameOrIp, oneOf, timeWindow } from '../../../shared/src/params.ts';
 import { baseResult, errorResult, exactCount, lowerBoundCount, settleStatus, type ToolResult } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
-import type { Deadline, EsClient, EsPage } from './client.ts';
+import { guardRefusal, type Deadline, type EsClient, type EsPage } from './client.ts';
 import type { ElasticConfig } from './config.ts';
 import {
   assembleLinux, assembleWindows, failedPart, lastSort, linObserveBody, linPageBody, parseAccount, readDone, winMainBody, winObserveBody,
@@ -177,7 +177,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
   }
 
   const common = { system: SYSTEM, timeoutMs: cfg.toolTimeoutMs };
-  return [
+  return guardRefusal([
     {
       ...common,
       name: 'logons_by_account',
@@ -202,5 +202,5 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
       },
       handler: (args, ctx) => logons('by_host', args, ctx),
     },
-  ];
+  ], client);
 }

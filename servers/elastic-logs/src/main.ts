@@ -15,7 +15,8 @@ const server = startServer({
   version: VERSION,
   common: cfg.common,
   tools: [...logonTools(cfg, client), ...eventTools(cfg, client)],
-  health: () => ({ lastSourceSuccessAt: client.lastSuccessAt() }),
+  // a refusal of the credentials stops every request until a restart (client.ts); the operator sees it here
+  health: () => ({ lastSourceSuccessAt: client.lastSuccessAt(), sourceCredentialsRefusedAt: client.refused()?.at ?? null }),
 });
 const stop = () => server.close(() => process.exit(0));
 process.on('SIGTERM', stop);

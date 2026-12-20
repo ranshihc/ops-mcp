@@ -31,6 +31,7 @@ export interface FakeEs {
     noSort?: boolean;           // hits carry no sort values
     capHits?: number;           // a page holds at most this many hits, whatever size was asked (the total stays whole)
     delayMs?: number;
+    delayFor?: (body: any, path: string) => number; // answer this request this late (over delayMs)
     pitOpenDelayMs?: number;    // the opening of a point in time answers this late
     pitCloseDelayMs?: number;   // the closing answers this late
     closeBody?: unknown;        // answer the closing with 200 and this body
@@ -150,7 +151,8 @@ export async function startFakeEs(docs: Doc[], expectAuth: string): Promise<Fake
     const path = req.url ?? '';
     fake.log.push({ method: req.method ?? '', path, body });
     if (req.headers.authorization !== fake.expectAuth) return send(401, { error: { type: 'security_exception' } });
-    if (fake.opts.delayMs) await new Promise((r) => setTimeout(r, fake.opts.delayMs));
+    const late = fake.opts.delayFor?.(body, path) ?? fake.opts.delayMs;
+    if (late) await new Promise((r) => setTimeout(r, late));
     const pitOpen = /^\/([^/]+)\/_pit\?keep_alive=\d+[sm]$/.exec(path);
     if (req.method === 'POST' && pitOpen) {
       if (fake.opts.pitOpenStatus) return send(fake.opts.pitOpenStatus, { error: { type: 'security_exception' } });
