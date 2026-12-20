@@ -9,6 +9,7 @@ import type { CommonConfig } from '../../../shared/src/config.ts';
 import { makeRuntime, runTool, type ToolDef } from '../../../shared/src/server.ts';
 import type { ToolResult } from '../../../shared/src/result.ts';
 import { assertSchema, commonConfig, tempDir } from '../../../shared/tests/helpers.ts';
+import type { Fetch } from '../../../shared/src/http.ts';
 import { checkPage, elasticClient } from '../src/client.ts';
 import { elasticConfigSchema, type ElasticConfig } from '../src/config.ts';
 import { parseAccount } from '../src/logons.ts';
@@ -61,7 +62,7 @@ interface Env {
   close(): Promise<void>;
 }
 
-async function setup(docs: Doc[], over: { linux?: Record<string, unknown>; windows?: Record<string, unknown>; top?: Record<string, unknown>; noLinux?: boolean; noWindows?: boolean } = {}): Promise<Env> {
+async function setup(docs: Doc[], over: { linux?: Record<string, unknown>; windows?: Record<string, unknown>; top?: Record<string, unknown>; noLinux?: boolean; noWindows?: boolean; fetchWrap?: (f: Fetch) => Fetch; elastic?: Record<string, unknown> } = {}): Promise<Env> {
   const fake = await startFakeEs(docs, AUTH);
   const dir = tempDir();
   writeFileSync(join(dir, 'user'), ES_USER);
@@ -79,7 +80,7 @@ async function setup(docs: Doc[], over: { linux?: Record<string, unknown>; windo
   });
   const cfg = elasticConfigSchema.parse({
     common,
-    elastic: { url: fake.url, usernameFile: join(dir, 'user'), passwordFile: join(dir, 'pass'), requestTimeoutMs: 3000 },
+    elastic: { url: fake.url, usernameFile: join(dir, 'user'), passwordFile: join(dir, 'pass'), requestTimeoutMs: 3000, ...(over.elastic ?? {}) },
     logon: {
       ...(over.noWindows ? {} : { windows: { index: 'winlogbeat-*', ...(over.windows ?? {}) } }),
       ...(over.noLinux ? {} : { linux: { index: 'filebeat-*', pageSize: 10, maxRecords: 100, ...(over.linux ?? {}) } }),
@@ -87,7 +88,7 @@ async function setup(docs: Doc[], over: { linux?: Record<string, unknown>; windo
     toolTimeoutMs: 8000,
     ...(over.top ?? {}),
   });
-  const tools = logonTools(cfg, elasticClient(cfg));
+  const tools = logonTools(cfg, elasticClient(cfg, over.fetchWrap ? over.fetchWrap(fetch) : fetch));
   const rt = makeRuntime(common);
   const byName = new Map<string, ToolDef>(tools.map((t) => [t.name, t]));
   const callers = new Map(common.callers.map((c) => [c.name, toCaller(c)]));
@@ -574,15 +575,128 @@ test('linux: a full page without sort values cannot be continued, and the answer
   } finally { await env.close(); }
 });
 
-test('linux: a point in time the role may not open falls back to a scan and a lower bound', async () => {
+// ------------------------------------------------------------------ a refusal of the credentials stops the client (4c stage B review P1-01)
+
+/** every call after the first refusal: denied, and not one more request reaches the cluster */
+async function assertStopped(env: Env, sentBefore: number): Promise<void> {
+  for (const [tool, args] of [['logons_by_host', byHost('web-01')], ['logons_by_account', byAccount('jdoe')]] as const) {
+    const r = await env.call(tool, args);
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.match(r.reason?.message ?? '', /until the service is restarted/);
+  }
+  assert.equal(env.fake.log.length, sentBefore, 'no request after the refusal');
+}
+
+test('refusal: a point in time the role may not open (403) stops the client: no scan, no other request', async () => {
   const env = await setup(linuxDocs(), { noWindows: true });
   try {
     env.fake.opts.pitOpenStatus = 403;
     const r = await env.call('logons_by_host', byHost('web-01'));
-    assert.equal(r.status, 'partial');
-    assert.deepEqual([r.count.value, r.count.precision], [29, 'lower_bound']);
-    assert.equal(summary(r, 'linux').consistentView, false);
-    assert.equal(env.fake.log.filter((l) => l.body?.pit).length, 0, 'no search used a point in time');
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.deepEqual(env.fake.log.map((l) => `${l.method} ${l.path.replace(/\?.*/, '')}`), ['POST /filebeat-*/_pit'], 'the refused open is the only request');
+    env.fake.opts.pitOpenStatus = undefined;
+    await assertStopped(env, 1);
+  } finally { await env.close(); }
+});
+
+test('refusal: a page refused after the point in time opened stops the client: the view is not closed, nothing else is sent', async () => {
+  const env = await setup(linuxDocs(), { noWindows: true });
+  try {
+    env.fake.opts.pitStatus = 403;
+    const r = await env.call('logons_by_host', byHost('web-01'));
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.deepEqual(env.fake.log.map((l) => `${l.method} ${l.path.replace(/\?.*/, '')}`), ['POST /filebeat-*/_pit', 'POST /_search']);
+    assert.equal(env.fake.open.size, 1, 'the read view is left to expire on the cluster');
+    env.fake.opts.pitStatus = undefined;
+    await assertStopped(env, 2);
+  } finally { await env.close(); }
+});
+
+test('refusal: a later Linux page refused (401) is the answer, not a lower bound of the pages read', async () => {
+  const env = await setup(linuxDocs(), { noWindows: true });
+  try {
+    env.fake.opts.statusFor = (body) => (body?.search_after ? 401 : null);
+    const r = await env.call('logons_by_host', byHost('web-01'));
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    const sent = env.fake.log.length;
+    assert.equal(env.fake.log[sent - 1]?.body?.search_after !== undefined, true, 'the refused page is the last request');
+    env.fake.opts.statusFor = undefined;
+    await assertStopped(env, sent);
+  } finally { await env.close(); }
+});
+
+test('refusal: a Windows check after a good count (403) is the answer, not an ok count', async () => {
+  const env = await setup(windowsDocs(), { noLinux: true });
+  try {
+    let n = 0;
+    env.fake.opts.statusFor = () => (++n === 2 ? 403 : null);
+    const r = await env.call('logons_by_host', byHost('WEB01'));
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.equal(r.count.value, null);
+    assert.equal(env.fake.log.length, 2);
+    env.fake.opts.statusFor = undefined;
+    await assertStopped(env, 2);
+  } finally { await env.close(); }
+});
+
+// a refusal whose body cannot be read (too large, cut off, never finished): the status line is enough
+const badBodies: Array<[string, () => BodyInit]> = [
+  ['too large', () => 'x'.repeat(50_000)],
+  ['cut off', () => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"error":')); c.error(new Error('connection reset')); } })],
+  ['never finished', () => new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"error":')); } })],
+];
+for (const [what, body] of badBodies) {
+  for (const status of [401, 403]) {
+    test(`refusal: a refused point in time (${status}) whose body is ${what} stops the client`, async () => {
+      const sent: string[] = [];
+      const env = await setup(linuxDocs(), {
+        noWindows: true, elastic: { maxResponseBytes: 10_000 },
+        fetchWrap: (f) => async (url, init) => {
+          const path = new URL(String(url)).pathname;
+          sent.push(`${init?.method} ${path}`);
+          if (path.endsWith('/_pit') && init?.method === 'POST') return new Response(body(), { status, headers: { 'content-type': 'application/json', 'content-length': '50000' } });
+          return f(url, init);
+        },
+      });
+      try {
+        const t0 = Date.now();
+        const r = await env.call('logons_by_host', byHost('web-01'));
+        assert.equal(r.status, 'failed');
+        assert.equal(r.reason?.code, 'source_permission_denied');
+        assert.ok(Date.now() - t0 < 2500, 'the body was not waited for');
+        assert.deepEqual(sent, ['POST /filebeat-*/_pit'], 'no scan and no other request after the refusal');
+        const again = await env.call('logons_by_account', byAccount('jdoe'));
+        assert.equal(again.reason?.code, 'source_permission_denied');
+        assert.equal(sent.length, 1);
+      } finally { await env.close(); }
+    });
+  }
+}
+
+test('refusal: the client says when it was refused; other failures do not stop it', async () => {
+  const env = await setup(windowsDocs(), { noLinux: true });
+  try {
+    const client = elasticClient(env.cfg);
+    assert.equal(client.refused(), null);
+    env.fake.opts.status = 500;
+    const r = await env.call('logons_by_host', byHost('WEB01'));
+    assert.equal(r.reason?.code, 'source_error');
+    env.fake.opts.status = undefined;
+    const r2 = await env.call('logons_by_host', byHost('WEB01'));
+    assert.equal(r2.status, 'ok', 'a server error is not a refusal');
+    const d = { signal: AbortSignal.timeout(3000), remainingMs: () => 3000 };
+    env.fake.opts.status = 401;
+    await assert.rejects(client.search('winlogbeat-*', { size: 0, query: { match_all: {} } }, d), /refused the credentials \(HTTP 401\)/);
+    assert.equal(client.refused()?.status, 401);
+    const sent = env.fake.log.length;
+    env.fake.opts.status = undefined;
+    await assert.rejects(client.search('winlogbeat-*', { size: 0, query: { match_all: {} } }, d), /until the service is restarted/);
+    await assert.rejects(client.closePit('pit-1-xxxxxxxxxxxx', d), /until the service is restarted/);
+    assert.equal(env.fake.log.length, sent, 'a stopped client sends nothing');
   } finally { await env.close(); }
 });
 

@@ -738,3 +738,50 @@ test('configuration: tools follow the settings; the example configuration loads'
   assert.throws(() => elasticConfigSchema.parse({ ...base, events: { esxi: { index: 'esxi-*', subField: 'esxi.sub', vmotion: {} } } }), /subPrefixes or subTerms/);
   assert.doesNotThrow(() => elasticConfigSchema.parse({ ...base, accountEvents: { index: 'winlogbeat-*' } }));
 });
+
+// ------------------------------------------------------------------ a refusal of the credentials stops the client (4c stage B review P1-01)
+
+test('refusal: an optional page refused (the hosts that sent records) is the answer, not a partial one; then nothing is sent', async () => {
+  const env = await setup(hostDocs());
+  try {
+    env.fake.opts.statusFor = (body) => (body.aggs?.hosts && !body.aggs?.lv ? 403 : null);
+    const r = await env.call('host_events', events({ source: 'windows' }));
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    env.fake.opts.statusFor = undefined;
+    const sent = env.fake.log.length;
+    for (const [tool, args] of [['host_events', events()], ['vmotion_events', events()], ['account_events', events({ account: 'jdoe' })]] as const) {
+      const again = await env.call(tool, args);
+      assert.equal(again.reason?.code, 'source_permission_denied', tool);
+    }
+    assert.equal(env.fake.log.length, sent, 'no request after the refusal');
+  } finally { await env.close(); }
+});
+
+test('refusal: one source of a question over all sources refused (401): the answer is denied, not the other sources', async () => {
+  const env = await setup(hostDocs());
+  try {
+    env.fake.opts.statusFor = (_body, path) => (path.startsWith('/esxi') ? 401 : null);
+    const r = await env.call('host_events', events());
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.equal(r.count.value, null);
+    env.fake.opts.statusFor = undefined;
+    const sent = env.fake.log.length;
+    assert.equal((await env.call('host_events', events({ source: 'windows' }))).reason?.code, 'source_permission_denied');
+    assert.equal(env.fake.log.length, sent);
+  } finally { await env.close(); }
+});
+
+test('refusal: a request in flight when another is refused is cancelled', async () => {
+  const env = await setup(hostDocs());
+  try {
+    // the Windows page answers late; the ESXi page is refused at once
+    env.fake.opts.statusFor = (_body, path) => (path.startsWith('/esxi') ? 401 : null);
+    env.fake.opts.delayFor = (_body, path) => (path.startsWith('/esxi') ? 0 : 1500);
+    const t0 = Date.now();
+    const r = await env.call('host_events', events());
+    assert.equal(r.reason?.code, 'source_permission_denied');
+    assert.ok(Date.now() - t0 < 1400, 'the late page was not waited for');
+  } finally { await env.close(); }
+});

@@ -10,7 +10,7 @@ import { isIpv4, nameOrIp, oneOf, plainText, timeWindow, type ParsedWindow } fro
 import { baseResult, errorResult, exactCount, lowerBoundCount, settleStatus, type ToolResult } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import { ACCOUNT_KINDS, accountMainBody, accountObserveBody, assembleAccountEvents, type AccountKind } from './accountEvents.ts';
-import type { Deadline, EsClient, EsPage } from './client.ts';
+import { guardRefusal, type Deadline, type EsClient, type EsPage } from './client.ts';
 import type { ElasticConfig } from './config.ts';
 import { assembleEvents, eventBody, eventPlan, failedEventPart, type EventAsk, type EventPages, type EventPart, type EventRules, type EventSource, type Level } from './events.ts';
 import { parseAccount } from './logons.ts';
@@ -231,5 +231,5 @@ export function eventTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
       handler: (args, ctx) => accountEvents(args, ctx),
     });
   }
-  return tools;
+  return guardRefusal(tools, client);
 }

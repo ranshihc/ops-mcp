@@ -3,9 +3,16 @@
 // (DELETE /_pit). The indices come from the configuration, the bodies are built by the program from fixed templates;
 // nothing a caller gives reaches a path. Every page is checked before its numbers are used: a page that timed out, had a
 // failed shard or holds only a lower bound of the total is not an exact page.
+// The credentials may be shared with other programs (a directory account can be locked by repeated refusals): the first
+// HTTP 401 or 403 stops the client. Requests still in flight are cancelled, no request is sent after it (no fallback, no
+// closing of a read view: the cluster lets it expire), and every tool answers source_permission_denied until the service is
+// restarted. The refusal is taken from the status line, before the body is read. guardRefusal makes a refusal that a tool
+// met in an optional step the answer of that call.
 import { ToolError } from '../../../shared/src/errors.ts';
 import { basicAuthHeader, httpStatusError, originOf, requestJson, type Fetch } from '../../../shared/src/http.ts';
 import { readSecretFile } from '../../../shared/src/config.ts';
+import { errorResult } from '../../../shared/src/result.ts';
+import type { ToolDef } from '../../../shared/src/server.ts';
 import type { ElasticConfig } from './config.ts';
 
 const LABEL = 'Elasticsearch';
@@ -47,6 +54,8 @@ export interface EsClient {
   /** true when the cluster confirmed the point in time was closed */
   closePit(id: string, d: Deadline): Promise<boolean>;
   lastSuccessAt(): string | null;
+  /** the first refusal of the credentials (HTTP 401 or 403); from then on no request is sent */
+  refused(): { status: number; at: string } | null;
 }
 
 /** Exact-page preconditions: HTTP 200, not timed out, every shard answered, the total is an exact number, not cut short. */
@@ -89,21 +98,49 @@ export function elasticClient(cfg: ElasticConfig, fetchImpl: Fetch = fetch): EsC
     : basicAuthHeader(e.usernameFile as string, e.passwordFile as string, 'Elasticsearch');
   const origin = originOf(e.url);
   let last: string | null = null;
+  let refusal: { status: number; at: string } | null = null;
+  const stopAll = new AbortController();
+  const latch = (status: number): { status: number; at: string } => {
+    const r = (refusal ??= { status, at: new Date().toISOString() });
+    stopAll.abort();
+    return r;
+  };
+  // the refusal is taken from the status line, before the body is read: a refusal whose body is too large, cut off or slow
+  // still stops the client (the body is not needed and is not read)
+  const guarded: Fetch = async (url, init) => {
+    const res = await fetchImpl(url, init);
+    if (res.status === 401 || res.status === 403) {
+      latch(res.status);
+      await res.body?.cancel().catch(() => {});
+      throw new Error('refused');
+    }
+    return res;
+  };
 
   async function call(method: 'POST' | 'DELETE', path: string, body: unknown, d: Deadline) {
+    if (refusal) throw refusedError(refusal);
     const left = d.remainingMs() - 200;
     if (left <= 0) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
-    const res = await requestJson(fetchImpl, {
-      method, url: origin + path, body, headers: { authorization: auth },
-      timeoutMs: Math.min(e.requestTimeoutMs, left), maxBytes: e.maxResponseBytes, signal: d.signal, label: LABEL,
-    });
-    if (res.status === 401 || res.status === 403) throw httpStatusError(res.status, LABEL);
+    let res;
+    try {
+      res = await requestJson(guarded, {
+        method, url: origin + path, body, headers: { authorization: auth },
+        timeoutMs: Math.min(e.requestTimeoutMs, left), maxBytes: e.maxResponseBytes, signal: AbortSignal.any([d.signal, stopAll.signal]), label: LABEL,
+      });
+    } catch (err) {
+      if (refusal) throw refusedError(refusal);   // cancelled because another request was refused
+      throw err;
+    }
+    if (res.status === 401 || res.status === 403) {   // not reached (guarded throws first); kept as a second check
+      throw refusedError(latch(res.status));
+    }
     return res;
   }
   const searchPath = (index: string) => `/${index}/_search`;
 
   return {
     lastSuccessAt: () => last,
+    refused: () => (refusal ? { ...refusal } : null),
     async search(index, body, d) {
       const res = await call('POST', searchPath(index), body, d);
       const page = checkPage(res.status, res.body);
@@ -128,4 +165,34 @@ export function elasticClient(cfg: ElasticConfig, fetchImpl: Fetch = fetch): EsC
       return res.status === 200 && (res.body as { succeeded?: unknown } | undefined)?.succeeded === true;
     },
   };
+}
+
+function refusedError(r: { status: number; at: string }): ToolError {
+  const e = httpStatusError(r.status, LABEL);
+  return new ToolError(e.status, e.code, `${e.message} at ${r.at}; no request is sent to it until the service is restarted`);
+}
+
+/**
+ * The answer of a call that met a refusal, or that starts after one, is source_permission_denied, whatever the tool made of
+ * the failed request (an optional step that failed, a fallback that was not sent): a refusal is never hidden in a partial or
+ * ok answer.
+ */
+export function guardRefusal(tools: ToolDef[], client: EsClient): ToolDef[] {
+  return tools.map((t): ToolDef => ({
+    ...t,
+    async handler(args, ctx) {
+      const denied = () => {
+        const err = refusedError(client.refused() as { status: number; at: string });
+        return errorResult({ requestId: ctx.requestId, system: t.system }, err.status, err.code, err.message);
+      };
+      if (client.refused()) return denied();
+      try {
+        const r = await t.handler(args, ctx);
+        return client.refused() ? denied() : r;
+      } catch (err) {
+        if (client.refused()) return denied();
+        throw err;
+      }
+    },
+  }));
 }
