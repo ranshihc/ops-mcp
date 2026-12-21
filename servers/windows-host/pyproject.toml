@@ -16,5 +16,5 @@ ops-mcp-windows-host = "ops_mcp_windows_host.main:main"
 ops-mcp-shared = { workspace = true }
 
 [build-system]
-requires = ["uv_build==0.13.14"]
+requires = ["uv_build==0.14.0"]
 build-backend = "uv_build"
