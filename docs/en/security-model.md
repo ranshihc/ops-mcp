@@ -56,7 +56,8 @@
 - Only bind, search and unbind (and StartTLS before the bind), with the operations listed in [accounts-and-permissions](accounts-and-permissions.md#windows-ad). The client module has no path for add, modify, delete or other extended operations.
 - Fixed filter templates only: a caller's value is checked (no wildcard, bracket, `=` or `,` in an account name) and RFC 4515 escaped into one position; a caller never gives a filter, a base DN or an attribute name. Every search has a size limit and a fixed attribute list.
 - The search base is the OU of the caller's scope, so an object outside it is never read for that caller.
-- TLS is mandatory (LDAPS, or StartTLS before the bind) with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. There is no setting for plain LDAP or for turning checks off, and a controller URL that does not match `ldap.security` is refused at load.
+- TLS by default (LDAPS, or StartTLS before the bind) with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. There is no setting for turning checks off, and a controller URL that does not match `ldap.security` is refused at load.
+- Opt-in exception: `ldap.security` `plain` reads controllers that hold no certificate over plain LDAP, only the hosts named in `ldap.plainLdapHosts` (each controller host listed, each listed host a controller's; anything else is refused at load), and the server writes a warning at start. The bind name and password and every answer cross the network unencrypted, and anyone on the path can read or change them; use it only where that account is already sent this way on a trusted network, and prefer a certificate on the controllers.
 - A rejected bind pauses every controller for `ldap.bindFailureCooldownSec`, so a wrong password is not retried into a lockout.
 - Display names are masked and capped (`messageBytes`) and given only inside `sourceText`.
 

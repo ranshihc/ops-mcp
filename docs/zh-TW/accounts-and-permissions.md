@@ -139,7 +139,7 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 - 一個網域使用者（例如放在自己 OU 裡的服務帳號），**不屬於任何群組、也沒有任何委派權限**。已驗證使用者預設可讀取使用者與群組物件的權利就足夠。
 - 預期這個預設權利就能讀到以下屬性（要在實際目錄驗收時確認；目錄沒有回傳的值，tool 會回報 `unknown`）：`sAMAccountName`、`userPrincipalName`、`displayName`、`userAccountControl`、`msDS-User-Account-Control-Computed`、`msDS-UserPasswordExpiryTimeComputed`、`lockoutTime`、`badPwdCount`、`badPasswordTime`、`lastLogon`、`lastLogonTimestamp`、`pwdLastSet`、`accountExpires`、`whenCreated`、`whenChanged`、`member`、`memberOf`，以及控制站的 `dnsHostName`、`dsServiceName`、`currentTime`、`isSynchronized`、`domainControllerFunctionality` 與網域物件的 `fSMORoleOwner`。
 - 不要給 Domain Admins、Account Operators 或任何其他群組、任何寫入或重設權利，也不要給讀取機密屬性的權利。密碼雜湊讀不到，也從不要求。
-- bind 名稱（DN 或使用者主體名稱）與密碼各放一個檔案，由 `ldap.usernameFile` 與 `ldap.passwordFile` 指定。所有控制站用同一個帳號。連到控制站只需要 LDAPS 埠（636），使用 StartTLS 時則是 LDAP 埠（389）。
+- bind 名稱（DN 或使用者主體名稱）與密碼各放一個檔案，由 `ldap.usernameFile` 與 `ldap.passwordFile` 指定。所有控制站用同一個帳號。連到控制站只需要 LDAPS 埠（636），使用 StartTLS（或需要明確開啟的純 LDAP，`ldap.security` 為 `plain`）時則是 LDAP 埠（389）。
 
 <a id="windows-ad-tools"></a>
 ### 逐 tool

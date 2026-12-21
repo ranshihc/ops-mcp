@@ -16,7 +16,7 @@ import { assertSchema, commonConfig, tempDir } from '../../../shared/tests/helpe
 import { accountRow, agree, fileTime, flag, generalizedTime, latest } from '../src/ad.ts';
 import { adClient, classify, type AdClient } from '../src/client.ts';
 import { dnKey, isBelow, parseDn } from '../src/dn.ts';
-import { adConfigSchema, controllerUrlOk, type AdConfig } from '../src/config.ts';
+import { adConfigSchema, controllerUrlOk, plainWarning, type AdConfig } from '../src/config.ts';
 import { adTools } from '../src/tools.ts';
 import { makeCert, startFakeLdap, type FakeEntry, type FakeLdap, type FilterTree } from './fake-ldap.ts';
 
@@ -83,7 +83,7 @@ interface Env {
 }
 
 async function setup(over: {
-  mode?: 'ldaps' | 'starttls'; cfg?: Partial<AdConfig>; ldap?: Partial<AdConfig['ldap']>; down?: string[]; tweak?: (dc: string, entries: FakeEntry[]) => void;
+  mode?: 'ldaps' | 'starttls' | 'plain'; cfg?: Partial<AdConfig>; ldap?: Partial<AdConfig['ldap']>; down?: string[]; tweak?: (dc: string, entries: FakeEntry[]) => void;
   fake?: (dc: string) => Partial<Parameters<typeof startFakeLdap>[0]>; trust?: boolean; many?: boolean; dcs?: string[];
 } = {}): Promise<Env> {
   const mode = over.mode ?? 'ldaps';
@@ -112,10 +112,13 @@ async function setup(over: {
       { name: 'no-scope', tokenSha256: sha256Hex(TOKEN_NONE), tools: ['*'], scopes: {} },
     ],
   });
-  const security = mode === 'ldaps' ? 'ldaps' : 'starttls';
+  const security = mode;
   const cfg = adConfigSchema.parse({
     common,
-    ldap: { usernameFile: join(dir, 'user'), passwordFile: join(dir, 'pass'), security, requestTimeoutMs: 3000, connectTimeoutMs: 2000, ...(over.ldap ?? {}) },
+    ldap: {
+      usernameFile: join(dir, 'user'), passwordFile: join(dir, 'pass'), security, requestTimeoutMs: 3000, connectTimeoutMs: 2000,
+      ...(mode === 'plain' ? { plainLdapHosts: ['127.0.0.1'] } : {}), ...(over.ldap ?? {}),
+    },
     domains: {
       corp: { baseDn: BASE, controllers: Object.fromEntries(names.map((dc) => [dc, { url: over.down?.includes(dc) ? fakes[dc]!.url.replace(/:\d+$/, ':1') : fakes[dc]!.url }])) },
       ...(over.many ? { other: { baseDn: 'DC=other,DC=example,DC=local', controllers: { dc09: { url: fakes.dc01!.url } } } } : {}),
@@ -207,6 +210,55 @@ test('configuration: urls must match the TLS mode, OUs must be below their domai
   const extra = structuredClone(ex);
   extra.ldap.allowInsecure = true;
   assert.equal(adConfigSchema.safeParse(extra).success, false, 'no switch for insecure LDAP exists');
+});
+
+test('configuration: plain LDAP only with security plain and every controller host named in plainLdapHosts', () => {
+  const ex = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  const plain = (hosts: string[] | undefined, urls: [string, string] = ['ldap://dc01.corp.example.local', 'ldap://dc02.corp.example.local:389']) => {
+    const c = structuredClone(ex);
+    c.ldap.security = 'plain';
+    if (hosts !== undefined) c.ldap.plainLdapHosts = hosts;
+    c.domains.corp.controllers.dc01.url = urls[0];
+    c.domains.corp.controllers.dc02.url = urls[1];
+    return adConfigSchema.safeParse(c);
+  };
+  const okc = plain(['dc01.corp.example.local', 'DC02.corp.example.local']);
+  assert.ok(okc.success, 'both controller hosts named (case ignored)');
+  assert.match(plainWarning(okc.data!) ?? '', /plain LDAP.*unencrypted/);
+  assert.equal(plainWarning(adConfigSchema.parse(ex)), null, 'no warning with TLS');
+  assert.equal(plain(undefined).success, false, 'security plain without plainLdapHosts');
+  assert.equal(plain(['dc01.corp.example.local']).success, false, 'a controller host that is not named');
+  assert.equal(plain(['dc01.corp.example.local', 'dc02.corp.example.local', 'dc03.corp.example.local']).success, false, 'a named host that is no controller');
+  assert.equal(plain(['dc01.corp.example.local', 'dc02.corp.example.local'], ['ldaps://dc01.corp.example.local', 'ldap://dc02.corp.example.local']).success, false, 'an ldaps:// url with security plain');
+  assert.equal(plain(['dc01.corp.example', 'dc02.corp.example.local']).success, false, 'a host name that is only a prefix');
+  assert.equal(plain([]).success, false, 'an empty list');
+  const tlsWithList = structuredClone(ex);
+  tlsWithList.ldap.plainLdapHosts = ['dc01.corp.example.local'];
+  assert.equal(adConfigSchema.safeParse(tlsWithList).success, false, 'plainLdapHosts with ldaps');
+  const st = structuredClone(ex);
+  st.ldap.security = 'starttls';
+  st.ldap.plainLdapHosts = ['dc01.corp.example.local', 'dc02.corp.example.local'];
+  st.domains.corp.controllers.dc01.url = 'ldap://dc01.corp.example.local';
+  st.domains.corp.controllers.dc02.url = 'ldap://dc02.corp.example.local';
+  assert.equal(adConfigSchema.safeParse(st).success, false, 'plainLdapHosts with starttls');
+  assert.equal(controllerUrlOk('ldap://dc01.example.local', 'plain'), true);
+  assert.equal(controllerUrlOk('ldaps://dc01.example.local', 'plain'), false);
+});
+
+test('plain LDAP (security plain): no TLS, only bind, search and unbind arrive, and the answers are the same', async () => {
+  const e = await setup({ mode: 'plain' });
+  try {
+    const r = await e.call('account_status', { account: 'alice' });
+    assert.equal(r.status, 'ok');
+    const s = await e.call('account_search', { query: 'ali' });
+    assert.equal(s.status, 'ok');
+    for (const dc of ['dc01', 'dc02']) {
+      const ops = e.fakes[dc]!.ops;
+      assert.ok(ops.length > 0);
+      assert.ok(ops.every((o) => ['bind', 'search', 'unbind'].includes(o.op)), `${dc}: ${ops.map((o) => o.op).join(',')}`);
+      assert.ok(ops.every((o) => o.secure !== true), `${dc}: nothing went over TLS`);
+    }
+  } finally { await e.close(); }
 });
 
 test('account_status: every controller is asked; the state comes with each controller\'s own values', async () => {
@@ -663,7 +715,7 @@ test('binds are made one at a time, and a good password does not make a call wai
 });
 
 test('a connection lost between two searches ends the session: nothing is sent on a reconnect that is not upgraded or bound', async () => {
-  for (const mode of ['ldaps', 'starttls'] as const) {
+  for (const mode of ['ldaps', 'starttls', 'plain'] as const) {
     const e = await setup({ mode, fake: (dc) => (dc === 'dc01' ? { dropAfterSearches: 1 } : {}) });
     try {
       const d = { signal: new AbortController().signal, remainingMs: () => 5000 };
@@ -680,7 +732,7 @@ test('a connection lost between two searches ends the session: nothing is sent o
       const ops = e.fakes.dc01!.ops;
       assert.equal(ops.filter((o) => o.op === 'search').length, 1, `${mode}: no second search was sent`);
       assert.equal(ops.filter((o) => o.op === 'bind').length, 1, `${mode}: no second bind`);
-      assert.ok(ops.every((o) => o.secure !== false), `${mode}: nothing arrived on a connection that was not TLS`);
+      if (mode !== 'plain') assert.ok(ops.every((o) => o.secure !== false), `${mode}: nothing arrived on a connection that was not TLS`);
     } finally { await e.close(); }
   }
 });
@@ -842,6 +894,33 @@ test('a bind that was sent and got no answer pauses binding for a while; a contr
   try {
     for (let i = 0; i < 3; i++) assert.equal((await ok.call('account_search', { query: 'ali' })).status, 'ok');
   } finally { await ok.close(); }
+});
+
+test('plain LDAP: a bind that was sent and got no answer pauses binding too (the TCP connection was up)', async () => {
+  const e = await setup({ mode: 'plain', ldap: { connectTimeoutMs: 500, requestTimeoutMs: 3000 }, fake: (dc) => (dc === 'dc01' ? { bindDelayMs: 5000 } : {}) });
+  try {
+    const r = await e.call('account_status', { account: 'alice' });
+    assert.equal(r.status, 'failed');
+    assert.equal(e.fakes.dc01!.binds, 1, 'the bind was sent');
+    assert.equal(e.fakes.dc02!.binds, 0);
+    const again = await e.call('account_search', { query: 'ali' });
+    assert.equal(again.reason?.code, 'source_auth_paused', 'no new bind right after a bind whose result is unknown');
+    assert.equal(e.fakes.dc01!.binds + e.fakes.dc02!.binds, 1, 'still paused');
+    e.setNow(Date.now() + 61_000);
+    e.fakes.dc01!.options.bindDelayMs = 0;
+    assert.equal((await e.call('account_search', { query: 'ali' })).status, 'ok');
+  } finally { await e.close(); }
+  const down = await setup({ mode: 'plain', down: ['dc01'] });
+  try {
+    assert.equal((await down.call('account_search', { query: 'ali' })).status, 'ok');
+    assert.equal((await down.call('account_search', { query: 'bob' })).status, 'ok', 'a refused connection pauses nothing');
+  } finally { await down.close(); }
+  const bad = await setup({ mode: 'plain', fake: () => ({ bindPassword: 'other' }) });
+  try {
+    assert.equal((await bad.call('account_search', { query: 'ali' })).reason?.code, 'source_auth_rejected');
+    assert.equal((await bad.call('account_search', { query: 'ali' })).reason?.code, 'source_auth_paused', 'a rejected bind starts the cooldown in plain mode too');
+    assert.equal(bad.fakes.dc01!.binds + bad.fakes.dc02!.binds, 1);
+  } finally { await bad.close(); }
 });
 
 test('DN values are compared by character (code point), not by UTF-16 unit: two different emoji are two different names', () => {

@@ -19,7 +19,8 @@ Read-only MCP server for Active Directory, over LDAP. It answers what the domain
 
 - Only a bind (simple, with the read-only account), searches and an unbind. The client module has no code path for add, modify, delete or extended operations (StartTLS excepted), and the tests record every operation the fake directory receives to prove it.
 - Every search is built from a fixed filter template. A value a caller gives is checked (no wildcards, brackets or `=`/`,` in an account name) and then escaped (RFC 4515) into one position of the template; there is no way to pass a filter. Every search has a size limit and a fixed attribute list (never all attributes).
-- TLS is mandatory: LDAPS, or StartTLS on the plain port before the bind. The certificate and host name are checked; a private CA is given with `NODE_EXTRA_CA_CERTS`. There is no setting for plain LDAP or for turning checks off.
+- TLS by default: LDAPS, or StartTLS on the plain port before the bind. The certificate and host name are checked; a private CA is given with `NODE_EXTRA_CA_CERTS`. There is no setting for turning checks off.
+- Opt-in exception, for controllers that hold no certificate: `ldap.security` `plain` reads them over plain LDAP, and only the hosts named one by one in `ldap.plainLdapHosts` (every controller host must be listed, and every listed host must be a controller's). The bind name, the password and every answer then cross the network unencrypted and can be read or changed on the path, so the server writes a warning at start. Prefer giving the controllers a certificate; use this only on a network you already trust with that account.
 - One connection per use, closed when the work is done. A session works on that one connection only: if it is lost between two searches the session ends (`source_unreachable`); the library's own reconnect, which would not be upgraded or bound, is never used.
 
 <a id="status"></a>
@@ -61,7 +62,7 @@ Display names are free text typed by people. They are masked for credential-look
 
 See `config.example.json`. Main blocks: `ldap` (`usernameFile`, `passwordFile`, `security`, `connectTimeoutMs`, `requestTimeoutMs`, `bindFailureCooldownSec`, `concurrency`), `domains` (`baseDn`, `controllers` with `url`), `ous` (`domain`, `dn`), `maxRows`, `sourceText`, `messageBytes`, `toolTimeoutMs`, and the shared `common` block.
 
-- `ldap.security` is `ldaps` (URLs `ldaps://host[:port]`) or `starttls` (URLs `ldap://host[:port]`); a URL that does not match is refused when the configuration loads. Use host names that the controller certificates carry, not addresses.
+- `ldap.security` is `ldaps` (URLs `ldaps://host[:port]`), `starttls` (URLs `ldap://host[:port]`) or `plain` (URLs `ldap://host[:port]`, with `ldap.plainLdapHosts`; see [what it sends](#read-only)); a URL that does not match is refused when the configuration loads. Use host names that the controller certificates carry, not addresses.
 - `domains.<key>.controllers` lists the controllers to ask. Controllers that exist but are not configured are not discovered. A controller that is down is reported, not skipped quietly.
 - Every `ous` DN must be a place below the base DN of its domain, compared by whole DN parts (case, spaces and escapes such as `\,` do not matter); the base DN itself is refused, because it would give the whole domain.
 

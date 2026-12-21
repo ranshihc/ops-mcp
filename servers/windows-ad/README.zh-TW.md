@@ -19,7 +19,8 @@
 
 - 只有 bind（簡單綁定，用唯讀帳號）、search 與 unbind。client 模組沒有 add、modify、delete 或擴充操作的程式路徑（StartTLS 除外），測試會記錄假目錄收到的每個操作來證明。
 - 每個 search 都由固定的 filter 模板組成。呼叫端給的值先檢查（帳號名稱不可有萬用字元、括號或 `=`、`,`），再依 RFC 4515 跳脫後放進模板的一個位置；沒有任何方式能傳入 filter。每個 search 都有筆數上限與固定的屬性清單（從不要求全部屬性）。
-- 一律使用 TLS：LDAPS，或在一般埠上先 StartTLS 再 bind。檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。沒有任何設定可以用純 LDAP 或關閉檢查。
+- 預設使用 TLS：LDAPS，或在一般埠上先 StartTLS 再 bind。檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。沒有任何設定可以關閉檢查。
+- 需要明確開啟的例外（給沒有憑證的控制站）：`ldap.security` 設成 `plain`，就用純 LDAP 連線，而且只連 `ldap.plainLdapHosts` 逐一列出的主機（每台控制站的主機都要列出，列出的每台也都必須是控制站）。這時 bind 名稱、密碼和所有回答都以明碼在網路上傳送，路徑上的人可以讀取或竄改，所以 server 啟動時會寫一筆警告。請優先讓控制站有憑證；只在本來就信任、可以讓這個帳號這樣傳送的網路上使用。
 - 每次使用一條連線，工作完成就關閉。一個 session 只用那一條連線：兩次 search 之間連線斷了，session 就結束（`source_unreachable`）；套件自己的重新連線不會做 TLS 升級也不會 bind，一律不使用。
 
 <a id="status"></a>
@@ -61,7 +62,7 @@
 
 見 `config.example.json`。主要區塊：`ldap`（`usernameFile`、`passwordFile`、`security`、`connectTimeoutMs`、`requestTimeoutMs`、`bindFailureCooldownSec`、`concurrency`）、`domains`（`baseDn`、`controllers` 的 `url`）、`ous`（`domain`、`dn`）、`maxRows`、`sourceText`、`messageBytes`、`toolTimeoutMs`，以及共用的 `common` 區塊。
 
-- `ldap.security` 是 `ldaps`（URL 為 `ldaps://host[:port]`）或 `starttls`（URL 為 `ldap://host[:port]`）；不相符的 URL 在載入設定時就被拒絕。請用控制站憑證裡有的主機名稱，不要用位址。
+- `ldap.security` 是 `ldaps`（URL 為 `ldaps://host[:port]`）、`starttls`（URL 為 `ldap://host[:port]`）或 `plain`（URL 為 `ldap://host[:port]`，另要 `ldap.plainLdapHosts`；見[它對目錄送什麼](#read-only)）；不相符的 URL 在載入設定時就被拒絕。請用控制站憑證裡有的主機名稱，不要用位址。
 - `domains.<key>.controllers` 列出要詢問的控制站。存在但沒設定的控制站不會被自動發現。沒有回應的控制站會被報告，不會默默略過。
 - 每個 `ous` 的 DN 都必須是它所屬網域 base DN 底下的一個位置，依完整的 DN 各段比對（大小寫、空白與 `\,` 之類的跳脫不影響）；base DN 本身會被拒絕，因為那等於給了整個網域。
 

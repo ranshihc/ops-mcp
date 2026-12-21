@@ -1,4 +1,4 @@
-// A small LDAP server for tests (synthetic entries only): LDAPS or StartTLS, simple bind, search with the usual filters,
+// A small LDAP server for tests (synthetic entries only): LDAPS, StartTLS or plain LDAP, simple bind, search with the usual filters,
 // and a record of every operation it received, so a test can prove that only bind, search and unbind ever arrive.
 // The certificate is made fresh for each run (no key or certificate is stored in the repository).
 import { createServer as netServer, type AddressInfo, type Server, type Socket } from 'node:net';
@@ -19,7 +19,8 @@ export type FilterTree =
 export interface Op { op: string; base?: string; scope?: string; filter?: FilterTree; attrs?: string[]; sizeLimit?: number; dn?: string; secure?: boolean }
 
 export interface FakeLdapOptions {
-  mode?: 'ldaps' | 'starttls';
+  /** plain: no TLS at all (a StartTLS request is answered as an unknown operation) */
+  mode?: 'ldaps' | 'starttls' | 'plain';
   entries: FakeEntry[];
   rootDse?: Record<string, string[]>;
   bindDn?: string;
