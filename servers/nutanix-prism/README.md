@@ -70,6 +70,7 @@ See `config.example.json`. Main blocks: `prism` (`usernameFile`, `passwordFile`,
 
 - `url` is `https://<prism-element>[:port]`. Certificate and host name checks are always on; a private CA is given with `NODE_EXTRA_CA_CERTS`. Plain `http` is accepted only for a loopback host.
 - Every request carries HTTP Basic credentials; no Prism session is kept. Redirects are not followed (`source_redirect`).
+- **A refusal stops it.** The account may be shared with other programs, and a directory account can be locked by repeated refusals; one account is used for every cluster. So the first HTTP 401 or 403 from any cluster stops the server from sending anything to any cluster: requests still in flight are cancelled, and every tool answers `failed` with `source_auth_rejected` until the server is restarted (also when only one cluster or one optional read was refused). `/healthz` shows the time of the refusal as `sourceCredentialsRefusedAt`. Fix the account or its role, then restart the server.
 
 <a id="permissions"></a>
 ## Permissions

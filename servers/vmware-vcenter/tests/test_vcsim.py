@@ -182,8 +182,13 @@ def test_tasks_of_the_window(env: Env, changes: dict[str, Any]) -> None:
 
 
 def test_wrong_password_unreachable_vcenter_and_expired_session(changes: dict[str, Any]) -> None:
-    bad = Env(make_cfg(password='wrong')).call('cluster_summary', {})
-    assert bad['status'] == 'failed' and bad['reason']['code'] == 'source_permission_denied'
+    wrong = Env(make_cfg(password='wrong'))
+    bad = wrong.call('cluster_summary', {})
+    assert bad['status'] == 'failed' and bad['reason']['code'] == 'source_auth_rejected'
+    # the refusal stops the source: the next call does not log in again
+    at = wrong.src.refused_at()
+    again = wrong.call('vm_state', {'vm': 'DC0_C0_RP0_VM0'})
+    assert again['reason']['code'] == 'source_auth_rejected' and at in again['reason']['message'] and wrong.src.refused_at() == at
     down = Env(make_cfg(url='http://127.0.0.1:1')).call('cluster_summary', {})
     assert down['status'] == 'failed' and down['reason']['code'] == 'source_unreachable'
     e = Env(make_cfg())

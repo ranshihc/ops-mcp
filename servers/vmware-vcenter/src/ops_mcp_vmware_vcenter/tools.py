@@ -1002,6 +1002,24 @@ class Tools:
             return eid in view.clusters
         return False
 
+    def _guard(self, fn: Any) -> Any:
+        """The answer of a call that met a refused login, or that starts after one, is source_auth_rejected, whatever the
+        tool made of the failed read: a refusal is never hidden in a partial or ok answer."""
+        async def handler(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+            def denied() -> dict[str, Any]:
+                return error_result(ctx.request_id, SYSTEM, 'failed', 'source_auth_rejected',
+                                    f'vCenter refused the login at {self.source.refused_at()}; no login is tried until the service is restarted')
+            if self.source.refused_at():
+                return denied()
+            try:
+                r = await fn(args, ctx)
+            except Exception:
+                if self.source.refused_at():
+                    return denied()
+                raise
+            return denied() if self.source.refused_at() else r
+        return handler
+
     # ---- definitions -----------------------------------------------------------------------------------------------
 
     def defs(self) -> list[ToolDef]:
@@ -1010,7 +1028,7 @@ class Tools:
         cursor = _str('nextCursor of the previous page (same arguments otherwise)', 1024)
         t = self.cfg.toolTimeoutMs
         mk = lambda name, title, desc, schema, fn: ToolDef(  # noqa: E731
-            name=name, title=title, description=desc, input_schema=schema, system=SYSTEM, timeout_ms=t, handler=fn)
+            name=name, title=title, description=desc, input_schema=schema, system=SYSTEM, timeout_ms=t, handler=self._guard(fn))
         return [
             mk('resolve_vm', 'Find a VM in vCenter',
                'Find the VM a name, FQDN, guest host name, IPv4 address, VM id or instance UUID refers to, as vCenter sees it '

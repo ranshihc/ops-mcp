@@ -17,7 +17,8 @@ NAME = 'ops-mcp-vmware-vcenter'
 
 def build(cfg: VCenterConfig, source: Source) -> ServerOptions:
     return ServerOptions(name=NAME, version=os.environ.get('OPS_MCP_VERSION', '0.0.0-dev'), common=cfg.common,
-                         tools=Tools(cfg, source).defs(), health=lambda: {'lastSourceSuccessAt': source.last_success_at()})
+                         tools=Tools(cfg, source).defs(), health=lambda: {'lastSourceSuccessAt': source.last_success_at(),
+                                                                         'sourceCredentialsRefusedAt': source.refused_at()})
 
 
 def main() -> None:

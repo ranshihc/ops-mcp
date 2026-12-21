@@ -2,9 +2,16 @@
 // HTTP Basic on every request; no Prism session is created. Lists are read page by page until the source's own total is
 // reached; anything that leaves the list unproven (a total that is missing or changes, repeated pages, rows without an
 // id, rows of another cluster, a page limit, the deadline, a failed later page) is reported, never hidden.
+// The account may be shared with other programs (a directory account can be locked by repeated refusals), and one account
+// is used for every cluster: the first HTTP 401 or 403 from any cluster stops the client. Requests still in flight are
+// cancelled, no request is sent after it to any cluster, and every tool answers source_auth_rejected until the
+// service is restarted. The refusal is taken from the status line, before the body is read. guardRefusal makes a
+// refusal that a tool met in one cluster, a later page or an optional read the answer of that call.
 import { createHash } from 'node:crypto';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { basicAuthHeader, httpStatusError, originOf, requestJson, type Fetch } from '../../../shared/src/http.ts';
+import { errorResult } from '../../../shared/src/result.ts';
+import type { ToolDef } from '../../../shared/src/server.ts';
 import type { PrismConfig } from './config.ts';
 
 export const API = 'prism-element-v2';
@@ -74,30 +81,90 @@ export interface PrismClient {
   /** one request to a registered cluster; returns the JSON body of a 2xx answer, throws a ToolError otherwise */
   call(cluster: string, method: 'GET' | 'POST', path: string, query: Record<string, string | number> | null, body: unknown, d: Deadline): Promise<unknown>;
   lastSuccessAt(): string | null;
+  /** the first refusal of the credentials (HTTP 401 or 403, any cluster); from then on no request is sent */
+  refused(): { status: number; at: string } | null;
 }
 
 export function prismClient(cfg: PrismConfig, fetchImpl: Fetch = fetch): PrismClient {
   const auth = basicAuthHeader(cfg.prism.usernameFile, cfg.prism.passwordFile, 'Prism');
   let last: string | null = null;
+  let refusal: { status: number; at: string } | null = null;
+  const stopAll = new AbortController();
+  const latch = (status: number): { status: number; at: string } => {
+    const r = (refusal ??= { status, at: new Date().toISOString() });
+    stopAll.abort();
+    return r;
+  };
+  // the refusal is taken from the status line, before the body is read: a refusal whose body is too large, cut off or slow
+  // still stops the client (the body is not needed and is not read)
+  const guarded: Fetch = async (url, init) => {
+    const res = await fetchImpl(url, init);
+    if (res.status === 401 || res.status === 403) {
+      latch(res.status);
+      await res.body?.cancel().catch(() => {});
+      throw new Error('refused');
+    }
+    return res;
+  };
   return {
     lastSuccessAt: () => last,
+    refused: () => (refusal ? { ...refusal } : null),
     async call(cluster, method, path, query, body, d) {
+      if (refusal) throw refusedError(refusal);
       const c = cfg.clusters[cluster];
       if (!c) throw new Error('unregistered cluster');
       const left = d.remainingMs() - 200;
       if (left <= 0) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
       const qs = query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '';
-      const res = await requestJson(fetchImpl, {
-        method, url: originOf(c.url) + BASE + path + qs, body: body ?? undefined,
-        headers: { authorization: auth }, timeoutMs: Math.min(cfg.prism.requestTimeoutMs, left),
-        maxBytes: cfg.prism.maxResponseBytes, signal: d.signal, label: LABEL,
-      });
+      let res;
+      try {
+        res = await requestJson(guarded, {
+          method, url: originOf(c.url) + BASE + path + qs, body: body ?? undefined,
+          headers: { authorization: auth }, timeoutMs: Math.min(cfg.prism.requestTimeoutMs, left),
+          maxBytes: cfg.prism.maxResponseBytes, signal: AbortSignal.any([d.signal, stopAll.signal]), label: LABEL,
+        });
+      } catch (err) {
+        if (refusal) throw refusedError(refusal);   // refused, or cancelled because another request was refused
+        throw err;
+      }
+      if (res.status === 401 || res.status === 403) throw refusedError(latch(res.status));   // not reached (guarded throws first)
       if (res.status < 200 || res.status > 299) throw httpStatusError(res.status, LABEL);
       if (!res.body || typeof res.body !== 'object' || Array.isArray(res.body)) throw new ToolError('failed', 'source_shape', 'the Prism answer is not a JSON object');
       last = new Date().toISOString();
       return res.body;
     },
   };
+}
+
+// its own code, not source_permission_denied: the caller can tell from the code alone that the server has stopped
+function refusedError(r: { status: number; at: string }): ToolError {
+  return new ToolError('failed', 'source_auth_rejected',
+    `${LABEL} refused the credentials (HTTP ${r.status}) at ${r.at}; no request is sent to Prism until the service is restarted`);
+}
+
+/**
+ * The answer of a call that met a refusal, or that starts after one, is source_auth_rejected, whatever the tool made of
+ * the failed request (one cluster of several, a later page, an optional read): a refusal is never hidden in a partial or
+ * ok answer.
+ */
+export function guardRefusal(tools: ToolDef[], client: PrismClient): ToolDef[] {
+  return tools.map((t): ToolDef => ({
+    ...t,
+    async handler(args, ctx) {
+      const denied = () => {
+        const err = refusedError(client.refused() as { status: number; at: string });
+        return errorResult({ requestId: ctx.requestId, system: t.system }, err.status, err.code, err.message);
+      };
+      if (client.refused()) return denied();
+      try {
+        const r = await t.handler(args, ctx);
+        return client.refused() ? denied() : r;
+      } catch (err) {
+        if (client.refused()) return denied();
+        throw err;
+      }
+    },
+  }));
 }
 
 function safeInt(v: unknown): number | null {

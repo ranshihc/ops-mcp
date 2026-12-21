@@ -199,7 +199,7 @@ def test_an_expired_session_is_renewed_once(secrets: dict[str, str]) -> None:
 
 
 @pytest.mark.parametrize('exc,code', [
-    (vim.fault.InvalidLogin(), 'source_permission_denied'), (vim.fault.NoPermission(), 'source_permission_denied'),
+    (vim.fault.InvalidLogin(), 'source_auth_rejected'), (vim.fault.NoPermission(), 'source_permission_denied'),
     (ssl.SSLCertVerificationError('x'), 'source_unreachable'), (socket.timeout(), 'timeout'),
     (ConnectionRefusedError(), 'source_unreachable'), (TypeError('For "entity" expected type'), 'source_shape'),
     (vim.fault.InvalidState(), 'source_error'), (RuntimeError('cookie=secret'), 'source_error'),
@@ -216,10 +216,11 @@ def test_errors_become_codes_without_source_text(secrets: dict[str, str], exc: B
 
 
 def test_a_login_failure_and_a_busy_session(secrets: dict[str, str]) -> None:
-    src = VimSource(vc(**secrets), connect=Connector(vim.fault.InvalidLogin()))
+    c = Connector(vim.fault.InvalidLogin())
+    src = VimSource(vc(**secrets), connect=c)
     with pytest.raises(ToolError) as e:
         src._run(lambda: None, time.monotonic() + 5)
-    assert e.value.code == 'source_permission_denied'
+    assert e.value.code == 'source_auth_rejected' and src.refused_at() is not None
     busy = VimSource(vc(**secrets), connect=Connector())
     busy._lock.acquire()
     with pytest.raises(ToolError) as e:
@@ -236,3 +237,101 @@ def test_an_idle_session_is_closed_before_the_next_read(secrets: dict[str, str],
     src._last_use -= 31
     src._run(lambda: None, time.monotonic() + 5)
     assert closed == [1] and c.logins == 2
+
+
+def test_a_refused_login_stops_the_source_until_restart(secrets: dict[str, str]) -> None:
+    # the account may be shared: after the first refusal no login is tried again, whatever the later calls are
+    c = Connector(vim.fault.InvalidLogin())
+    src = VimSource(vc(**secrets), connect=c)
+    with pytest.raises(ToolError):
+        src._run(lambda: None, time.monotonic() + 5)
+    at = src.refused_at()
+    c.fail = None   # even if the password were right again
+    for _ in range(3):
+        with pytest.raises(ToolError) as e:
+            src._run(lambda: 'read', time.monotonic() + 5)
+        assert e.value.code == 'source_auth_rejected' and at in e.value.message and 'restarted' in e.value.message
+    assert c.logins == 1 and src.refused_at() == at
+
+
+def test_a_read_waiting_while_the_login_is_refused_does_not_log_in(secrets: dict[str, str]) -> None:
+    import threading
+    entered, go = threading.Event(), threading.Event()
+
+    class Slow(Connector):
+        def __call__(self, **kw: Any) -> FakeSi:
+            entered.set()
+            go.wait(5)
+            return super().__call__(**kw)
+    c = Slow(vim.fault.InvalidLogin())
+    src = VimSource(vc(**secrets), connect=c)
+    codes: list[str] = []
+
+    def call() -> None:
+        try:
+            src._run(lambda: 'read', time.monotonic() + 5)
+        except ToolError as e:
+            codes.append(e.code)
+    first = threading.Thread(target=call)
+    first.start()
+    assert entered.wait(5)
+    second = threading.Thread(target=call)   # passes the first check (no refusal yet) and waits for the lock
+    second.start()
+    time.sleep(0.3)
+    go.set()
+    first.join(5)
+    second.join(5)
+    assert codes == ['source_auth_rejected', 'source_auth_rejected'] and c.logins == 1
+
+
+def test_after_a_refusal_a_read_does_not_wait_for_a_busy_session(secrets: dict[str, str]) -> None:
+    src = VimSource(vc(**secrets), connect=Connector())
+    src._refused = '2026-12-21T00:00:00.000Z'
+    src._lock.acquire()   # another read holds the session
+    t0 = time.monotonic()
+    with pytest.raises(ToolError) as e:
+        src._run(lambda: 'read', time.monotonic() + 2)
+    src._lock.release()
+    assert e.value.code == 'source_auth_rejected' and time.monotonic() - t0 < 1
+
+
+def test_an_expired_password_is_a_refusal_too(secrets: dict[str, str]) -> None:
+    c = Connector(vim.fault.PasswordExpired())
+    src = VimSource(vc(**secrets), connect=c)
+    with pytest.raises(ToolError) as e:
+        src._run(lambda: None, time.monotonic() + 5)
+    assert e.value.code == 'source_auth_rejected' and src.refused_at() is not None
+
+
+def test_a_refusal_on_renewing_an_expired_session_stops_the_source(secrets: dict[str, str]) -> None:
+    class Second(Connector):
+        def __call__(self, **kw: Any) -> FakeSi:
+            if self.logins == 1:
+                self.fail = vim.fault.InvalidLogin()
+            return super().__call__(**kw)
+    c = Second()
+    src = VimSource(vc(**secrets), connect=c)
+
+    def expired() -> None:
+        raise vim.fault.NotAuthenticated()
+
+    with pytest.raises(ToolError) as e:
+        src._run(expired, time.monotonic() + 5)
+    assert e.value.code == 'source_auth_rejected' and c.logins == 2
+    with pytest.raises(ToolError) as e:
+        src._run(lambda: None, time.monotonic() + 5)
+    assert e.value.code == 'source_auth_rejected' and c.logins == 2
+
+
+def test_a_permission_error_is_not_a_refusal(secrets: dict[str, str]) -> None:
+    # a read the account may not do is answered by vCenter after a good login: it does not count as a failed login
+    c = Connector()
+    src = VimSource(vc(**secrets), connect=c)
+
+    def denied() -> None:
+        raise vim.fault.NoPermission()
+
+    with pytest.raises(ToolError) as e:
+        src._run(denied, time.monotonic() + 5)
+    assert e.value.code == 'source_permission_denied' and src.refused_at() is None
+    assert src._run(lambda: 'read', time.monotonic() + 5) == 'read' and c.logins == 1
