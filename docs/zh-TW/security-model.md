@@ -56,7 +56,8 @@
 - 只有 bind、search 與 unbind（以及 bind 前的 StartTLS），操作如 [accounts-and-permissions](accounts-and-permissions.md#windows-ad) 所列。client 模組沒有 add、modify、delete 或其他擴充操作的路徑。
 - 只用固定的 filter 模板：呼叫端的值先檢查（帳號名稱不可有萬用字元、括號、`=` 或 `,`）再依 RFC 4515 跳脫後放進一個位置；呼叫端從不給 filter、base DN 或屬性名稱。每個 search 都有筆數上限與固定的屬性清單。
 - search base 是呼叫端範圍內的 OU，所以範圍外的物件不會為這個呼叫端被讀取。
-- 一律使用 TLS（LDAPS，或 bind 前先 StartTLS），並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。沒有任何設定可以用純 LDAP 或關閉檢查，與 `ldap.security` 不符的控制站 URL 在載入時就被拒絕。
+- 預設使用 TLS（LDAPS，或 bind 前先 StartTLS），並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。沒有任何設定可以關閉檢查，與 `ldap.security` 不符的控制站 URL 在載入時就被拒絕。
+- 需要明確開啟的例外：`ldap.security` 設成 `plain`，對沒有憑證的控制站用純 LDAP 讀取，只限 `ldap.plainLdapHosts` 列出的主機（每台控制站的主機都要列出，列出的每台都必須是控制站；其他情況載入時就被拒絕），server 啟動時也會寫一筆警告。bind 名稱、密碼和所有回答都以明碼在網路上傳送，路徑上的任何人都能讀取或竄改；只用在這個帳號本來就這樣傳送、而且可信任的網路上，並請優先讓控制站有憑證。
 - bind 被拒絕時所有控制站暫停 `ldap.bindFailureCooldownSec`，所以錯誤的密碼不會被重試到鎖定帳號。
 - 顯示名稱會遮蔽並限制長度（`messageBytes`），並且只放在 `sourceText` 裡。
 

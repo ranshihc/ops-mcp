@@ -1,6 +1,7 @@
 // LDAP client for Active Directory: bind, search, unbind. Nothing else is ever sent (no add, modify, delete, extended
-// operation): this module has no code path for them. TLS is mandatory (LDAPS, or StartTLS before the bind), with the
-// certificate checked. One connection per use; it is closed when the work is done.
+// operation): this module has no code path for them. TLS (LDAPS, or StartTLS before the bind) with the certificate checked,
+// unless the configuration opted into plain LDAP for named hosts (security "plain", see config.ts). One connection per use;
+// it is closed when the work is done.
 //
 // When a controller rejects the bind, no controller is bound for a cooldown: the read-only account is one account for
 // all of them, a loop of wrong-password binds is how it gets locked, and a lock would stop every caller. The bind
@@ -11,6 +12,7 @@
 // password, so it also pauses binding, for a shorter time than a rejection.
 import { Client, InvalidCredentialsError, ResultCodeError, SizeLimitExceededError, TimeLimitExceededError, InsufficientAccessError, type SearchOptions } from 'ldapts';
 import { connect as tlsConnect, type ConnectionOptions } from 'node:tls';
+import { connect as netConnect } from 'node:net';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { readSecretFile } from '../../../shared/src/config.ts';
 import type { AdConfig } from './config.ts';
@@ -127,18 +129,27 @@ export function adClient(cfg: AdConfig, deps: AdClientDeps = {}): AdClient {
       const timeout = Math.min(cfg.ldap.requestTimeoutMs, budget);
       // the library does not notice the loss of a connection it upgraded with StartTLS (isBound stays true): the TLS socket is watched here
       let lost = false;
-      // true once the TLS connection is up: a bind sent after that may have reached the directory
-      let secured = false;
+      // true once the connection the bind goes over is up (TLS done; in plain mode, TCP connected): a bind sent after that
+      // may have reached the directory
+      let connected = false;
       const watchedConnect = ((...args: unknown[]) => {
         const sock = (tlsConnect as (...a: unknown[]) => ReturnType<typeof tlsConnect>)(...args);
-        sock.once('secureConnect', () => { secured = true; });
+        sock.once('secureConnect', () => { connected = true; });
         sock.once('close', () => { lost = true; });
         return sock;
       }) as typeof tlsConnect;
+      // plain mode only: the same watch on the TCP connection, which is then the one the bind goes over
+      const watchedPlainConnect = ((...args: unknown[]) => {
+        const sock = (netConnect as (...a: unknown[]) => ReturnType<typeof netConnect>)(...args);
+        sock.once('connect', () => { connected = true; });
+        sock.once('close', () => { lost = true; });
+        return sock;
+      }) as typeof netConnect;
       let binding = false;
       const client = new Client({
         url: ctl.url,
         createSecureConnection: watchedConnect,
+        ...(cfg.ldap.security === 'plain' ? { createConnection: watchedPlainConnect } : {}),
         timeout,
         connectTimeout: Math.min(cfg.ldap.connectTimeoutMs, budget),
         // with tlsOptions the library opens TLS from the first byte; in StartTLS mode the options go to startTLS() instead
@@ -203,7 +214,7 @@ export function adClient(cfg: AdConfig, deps: AdClientDeps = {}): AdClient {
         if (e instanceof InvalidCredentialsError) pause(cfg.ldap.bindFailureCooldownSec * 1000);
         else {
           // a bind that was sent (the connection was up) and ended without a result from the directory: it may have counted
-          if (binding && secured && !(e instanceof ResultCodeError) && !(e instanceof ToolError)) pause(UNCERTAIN_BIND_PAUSE_MS);
+          if (binding && connected && !(e instanceof ResultCodeError) && !(e instanceof ToolError)) pause(UNCERTAIN_BIND_PAUSE_MS);
           if (d.signal.aborted && !(e instanceof ToolError)) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
         }
         throw classify(e);

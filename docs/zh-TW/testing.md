@@ -63,7 +63,7 @@ vcsim 不是 vCenter，所以兩者不同的地方測試不做斷言：vcsim 的
 <a id="fake-ldap"></a>
 ## 假目錄
 
-`servers/windows-ad/tests/fake-ldap.ts` 是一個小型 LDAP server（LDAPS 或 StartTLS、簡單 bind、常見的 search filter），資料是合成的網域、帳號與群組。它的憑證每次執行時現做，所以 repo 裡不放任何金鑰或憑證。它用自己的 BER 讀取器（不是 client 程式庫）讀請求，所以測試看到的是 client 真正送到線上的東西，並記錄每個操作：測試檢查到達的只有 bind、search、unbind（與 bind 前的 StartTLS）、每個 search 都有筆數上限與固定屬性清單、filter 是固定模板且呼叫端的文字只在一個字面位置（包括惡意輸入），以及憑證不被信任的連線上不會送出任何帳密。案例包括：控制站對鎖定看法不同、控制站失聯（下限的「找不到」）、bind 被拒絕（不在別台控制站重試、冷卻）、範圍限制 search base、巢狀群組、缺少計算屬性（`unknown`，不是「沒被鎖」）、連線很慢或被切斷。
+`servers/windows-ad/tests/fake-ldap.ts` 是一個小型 LDAP server（LDAPS、StartTLS 或純 LDAP、簡單 bind、常見的 search filter），資料是合成的網域、帳號與群組。它的憑證每次執行時現做，所以 repo 裡不放任何金鑰或憑證。它用自己的 BER 讀取器（不是 client 程式庫）讀請求，所以測試看到的是 client 真正送到線上的東西，並記錄每個操作：測試檢查到達的只有 bind、search、unbind（與 bind 前的 StartTLS）、每個 search 都有筆數上限與固定屬性清單、filter 是固定模板且呼叫端的文字只在一個字面位置（包括惡意輸入），以及憑證不被信任的連線上不會送出任何帳密。純 LDAP（`ldap.security` 為 `plain`）也用同樣的方式檢查：沒有 StartTLS、只有 bind、search、unbind，每台控制站的主機都沒列進 `ldap.plainLdapHosts` 時設定會被拒絕，送出但沒有回答的 bind 和 TLS 時一樣會暫停 bind。案例包括：控制站對鎖定看法不同、控制站失聯（下限的「找不到」）、bind 被拒絕（不在別台控制站重試、冷卻）、範圍限制 search base、巢狀群組、缺少計算屬性（`unknown`，不是「沒被鎖」）、連線很慢或被切斷。
 
 <a id="fake-es"></a>
 ## 假 Elasticsearch
