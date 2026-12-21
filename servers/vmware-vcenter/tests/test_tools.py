@@ -1174,3 +1174,29 @@ def test_past_four_seen_names_every_hit_by_name_alone_stays_unattributed() -> No
     # the rows read after the fifth name was seen are all unattributed, and the first-page name matches them by name only
     assert all(x.get('hostUnknown') for x in pages[-1]['facts']) and pages[-1]['status'] == 'partial'
     assert pages[-1]['count']['precision'] == 'lower_bound'
+
+
+# ---- a refused login ----------------------------------------------------------------------------------------------
+
+ALL_CALLS = [('resolve_vm', {'vm': 'web-01'}), ('vm_state', {'vm': 'web-01'}), ('vm_location', {'vm': 'web-01'}),
+             ('host_state', {'host': 'esx-01.example.local'}), ('host_vms', {'host': 'esx-01.example.local'}),
+             ('cluster_summary', {}), ('datastore_usage', {}),
+             ('recent_vm_moves', {'window': {'last': '24h'}}), ('recent_tasks', {'window': {'last': '24h'}})]
+
+
+@pytest.mark.parametrize('tool,args', ALL_CALLS)
+def test_after_a_refused_login_every_tool_answers_source_auth_rejected_without_reading(tool: str, args: dict[str, Any]) -> None:
+    e = Env()
+    e.src.refused = '2026-01-09T08:00:00.000Z'
+    r = e.call(tool, args)
+    assert (r['status'], r['reason']['code']) == ('failed', 'source_auth_rejected')
+    assert '2026-01-09T08:00:00.000Z' in r['reason']['message'] and 'restarted' in r['reason']['message'] and not r['facts']
+    assert e.src.calls == []
+
+
+@pytest.mark.parametrize('tool,args', ALL_CALLS)
+def test_a_refusal_met_during_a_call_is_its_answer_even_when_the_tool_had_an_answer(tool: str, args: dict[str, Any]) -> None:
+    e = Env()
+    e.src.refuse_during = '2026-01-09T08:00:00.000Z'
+    r = e.call(tool, args)
+    assert (r['status'], r['reason']['code']) == ('failed', 'source_auth_rejected') and not r['facts']

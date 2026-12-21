@@ -50,6 +50,7 @@
 
 - `url` 為 `https://<vcenter>[:port]`，不含路徑。一律檢查憑證與主機名稱；私有 CA 放在 `caFile`（PEM）。純 `http` 只接受 loopback 主機（本機模擬器）。
 - 一個 server 只讀一台 vCenter。session 會重複使用；vCenter 結束 session 時重新登入一次；`idleLogoutSeconds` 內沒有呼叫就登出。
+- **登入被拒就停。** 帳號可能和其他程式共用，vCenter 的帳號登入失敗太多次會被鎖。所以 vCenter 第一次拒絕登入（密碼錯誤或過期，重新登入時也一樣），伺服器就不再登入：之後不再嘗試登入；在伺服器重新啟動之前，每個 tool 都回 `failed`、`source_auth_rejected`。`/healthz` 會用 `sourceCredentialsRefusedAt` 顯示被拒絕的時間。帳號沒有某項權限而讀不到，不算登入被拒：回 `source_permission_denied`，伺服器不會停。先修好帳號或密碼檔，再重新啟動伺服器。
 
 <a id="permissions"></a>
 ## 權限

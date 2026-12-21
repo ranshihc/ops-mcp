@@ -41,7 +41,7 @@ def test_the_server_lists_its_tools_per_caller_and_answers_a_call() -> None:
         'vcenter': {'url': 'https://vcenter.example.local', 'userFile': '/run/secrets/u', 'passwordFile': '/run/secrets/p'}})
     with serve_in_thread(build(cfg, FakeSource())) as base:
         h = httpx.get(base + '/healthz').json()
-        assert h['server'] == 'ops-mcp-vmware-vcenter' and 'lastSourceSuccessAt' in h
+        assert h['server'] == 'ops-mcp-vmware-vcenter' and 'lastSourceSuccessAt' in h and h['sourceCredentialsRefusedAt'] is None
         listed = rpc(base, TOKEN_ALL, 'tools/list', {})['result']['tools']
         assert sorted(t['name'] for t in listed) == TOOLS
         assert all(t['inputSchema']['additionalProperties'] is False for t in listed)

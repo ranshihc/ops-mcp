@@ -22,8 +22,9 @@ export interface FakePrism {
   tasks: Row[];
   /** tasks that GET /tasks/<uuid> answers but tasks/list does not list (subtasks, as Prism keeps them) */
   subtasks: Row[];
-  /** return a status to answer with instead of the data (e.g. 401 on page 2), or 'hang' / 'redirect' */
-  fail: (path: string, query: Record<string, string>) => number | 'hang' | 'redirect' | undefined;
+  /** return a status to answer with instead of the data (e.g. 401 on page 2), or 'hang' / 'redirect', or
+   * 'refuse-hang-401' / 'refuse-hang-403' (that status, with a body that starts and never ends) */
+  fail: (path: string, query: Record<string, string>) => number | 'hang' | 'redirect' | 'refuse-hang-401' | 'refuse-hang-403' | undefined;
   /** change a list answer before it is sent (e.g. another total, a repeated page) */
   edit: (path: string, query: Record<string, string>, body: { entities: Row[]; metadata: Row }) => unknown;
   /** the most VMs one page holds, whatever length asks (Prism may give fewer than asked) */
@@ -53,6 +54,7 @@ export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: 
     const json = (code: number, b: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
     const f = fake.fail(path, query);
     if (f === 'hang') return;
+    if (f === 'refuse-hang-401' || f === 'refuse-hang-403') { res.writeHead(Number(f.slice(-3)), { 'content-type': 'application/json' }); res.write('{"message":"'); return; }
     if (f === 'redirect') { res.writeHead(302, { location: 'http://127.0.0.1:9/elsewhere' }); return res.end(); }
     if (typeof f === 'number') return json(f, { message: 'synthetic failure with password=hunter2 that must not be echoed' });
     const list = (all: Row[], start: number, count: number, cap: number | null = null) => {

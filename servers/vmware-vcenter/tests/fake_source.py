@@ -121,11 +121,18 @@ class FakeSource:
         self.delay = 0.0
         self.calls: list[tuple[str, Any]] = []
         self.reads: list[tuple[int, int]] = []
+        self.refused: str | None = None
+        self.refuse_during: str | None = None  # set as `refused` by the next read, which still answers
 
     def last_success_at(self) -> str | None:
         return None
 
+    def refused_at(self) -> str | None:
+        return self.refused
+
     def _gate(self) -> None:
+        if self.refuse_during:
+            self.refused, self.refuse_during = self.refuse_during, None
         if self.delay:
             time.sleep(self.delay)
         if self.fail:

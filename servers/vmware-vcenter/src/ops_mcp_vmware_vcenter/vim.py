@@ -4,6 +4,10 @@ collectors, which are destroyed after each read.
 
 One session per server process, opened on first use, renewed once when vCenter reports it expired, logged out after
 `idleLogoutSeconds` without a call. One read at a time (pyVmomi sessions are not shared between threads).
+
+The account may be shared with other programs, and vCenter locks an account after repeated failed logins: the first
+login vCenter refuses (InvalidLogin, also an expired password) stops the source. No login is tried after it, and every
+read fails with source_auth_rejected until the service is restarted; /healthz shows when (sourceCredentialsRefusedAt).
 """
 
 from __future__ import annotations
@@ -75,11 +79,20 @@ class VimSource:
         self._content: Any = None
         self._last_use = 0.0
         self._last_ok: str | None = None
+        self._refused: str | None = None
 
     # ---- session -------------------------------------------------------------------------------------------------
 
     def last_success_at(self) -> str | None:
         return self._last_ok
+
+    def refused_at(self) -> str | None:
+        """When vCenter refused the login; from then on no login is tried until the service is restarted."""
+        return self._refused
+
+    def _refusal(self) -> ToolError:
+        return ToolError('failed', 'source_auth_rejected',
+                         f'vCenter refused the login at {self._refused}; no login is tried until the service is restarted')
 
     def _connect(self) -> None:
         from pyVim.connect import SmartConnect
@@ -108,7 +121,7 @@ class VimSource:
         if isinstance(e, ToolError):
             return e
         if isinstance(e, vim.fault.InvalidLogin):
-            return ToolError('failed', 'source_permission_denied', 'vCenter refused the login')
+            return ToolError('failed', 'source_auth_rejected', 'vCenter refused the login')
         if isinstance(e, (vim.fault.NoPermission, vim.fault.NotAuthenticated)):
             return ToolError('failed', 'source_permission_denied', 'the vCenter account may not read this')
         if isinstance(e, ssl.SSLCertVerificationError):
@@ -126,9 +139,13 @@ class VimSource:
 
     def _run(self, op: Callable[[], T], deadline: float) -> T:
         from pyVmomi import vim
+        if self._refused:
+            raise self._refusal()
         if not self._lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
             raise ToolError('failed', 'timeout', 'an earlier vCenter read is still running')
         try:
+            if self._refused:   # refused while this read waited
+                raise self._refusal()
             if self._si is not None and time.monotonic() - self._last_use > self._cfg.idleLogoutSeconds:
                 self.close()
             for attempt in (1, 2):
@@ -138,6 +155,11 @@ class VimSource:
                     out = op()
                     self._last_ok = now_iso()
                     return out
+                except vim.fault.InvalidLogin:
+                    # a refused login (also on renewing an expired session) stops the source: no second try
+                    self._refused = now_iso()
+                    self._si = self._content = None
+                    raise self._refusal() from None
                 except vim.fault.NotAuthenticated:
                     # the session expired on vCenter: one new login, then the read again
                     self._si = self._content = None

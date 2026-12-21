@@ -202,16 +202,16 @@ test('lists: several pages; a total that changes, a failed later page, a repeate
     assert.ok(changed.limitations.some((l) => /total changed/.test(l)));
 
     e.a.edit = (_p, _q, b) => b;
-    e.a.fail = (p, q) => (p === '/hosts' && q.page === '2' ? 401 : undefined);
+    e.a.fail = (p, q) => (p === '/hosts' && q.page === '2' ? 500 : undefined);
     const later = await e.call('host_state', { cluster: 'prod-a' });
     assert.equal(later.status, 'partial');
     assert.equal(later.count.value, 2);
     assert.equal(later.count.precision, 'lower_bound');
     assert.ok(later.limitations.some((l) => /page 2 failed/.test(l)));
-    e.a.fail = (p, q) => (p === '/hosts' && q.page === '1' ? 401 : undefined);
+    e.a.fail = (p, q) => (p === '/hosts' && q.page === '1' ? 500 : undefined);
     const first = await e.call('host_state', { cluster: 'prod-a' });
     assert.equal(first.status, 'failed');
-    assert.equal(first.reason?.code, 'source_permission_denied');
+    assert.equal(first.reason?.code, 'source_error');
     assert.ok(!first.reason!.message.includes('hunter2'));
 
     e.a.fail = () => undefined;
@@ -911,7 +911,7 @@ test('config.example.json is a valid configuration', () => {
 
 test('the example questions fit the tool schemas and cover every tool', () => {
   const cfg = prismConfigSchema.parse(JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8')));
-  const defs = Object.fromEntries(prismTools(cfg, { call: async () => { throw new Error('offline'); }, lastSuccessAt: () => null }).map((t) => [t.name, t]));
+  const defs = Object.fromEntries(prismTools(cfg, { call: async () => { throw new Error('offline'); }, lastSuccessAt: () => null, refused: () => null }).map((t) => [t.name, t]));
   const qs = (JSON.parse(readFileSync(new URL('../../../examples/prompts/stage2.json', import.meta.url), 'utf8')).questions as Row[]).filter((q) => q.server === 'nutanix-prism');
   assert.deepEqual([...new Set(qs.map((q) => q.tool as string))].sort(), Object.keys(defs).sort());
   for (const q of qs) {
@@ -1317,5 +1317,91 @@ test('reading in parts: a host that changes state between parts is not counted i
     const aLast = aRest.at(-1)!;
     assert.equal(aLast.count.precision, 'lower_bound');
     assert.ok(Number(aLast.count.value) <= seen.size, `count ${aLast.count.value} of ${seen.size} distinct`);
+  } finally { await e.close(); }
+});
+
+// ---- a refused account ---------------------------------------------------------------------------------------------
+
+const EVERY_CALL: [string, Record<string, unknown>][] = [
+  ['cluster_summary', {}], ['host_state', {}], ['vm_state', { vm: 'vm-prod-a-1' }], ['alerts', { window: HOUR }], ['recent_tasks', { window: HOUR }],
+];
+const sent = (e: Env) => e.a.requests.length + e.b.requests.length;
+
+for (const status of [401, 403]) {
+  test(`a refusal (HTTP ${status}) on a later page of one cluster fails the call and stops every request to every cluster until restart`, async () => {
+    const e = await setup({ prism: { pageSize: 2 } });
+    try {
+      e.a.fail = (p, q) => (p === '/hosts' && q.page === '2' ? status : undefined);
+      const r = await e.call('host_state', {});
+      // not a partial answer from the other cluster and the first page: the call itself is refused
+      assert.equal(r.status, 'failed');
+      assert.equal(r.reason?.code, 'source_auth_rejected');
+      assert.match(r.reason!.message, new RegExp(`HTTP ${status}.* at \\d{4}-.*restarted`));
+      assert.equal(r.facts.length, 0);
+      e.a.fail = () => undefined;
+      const before = sent(e);
+      for (const [name, args] of EVERY_CALL) {
+        const x = await e.call(name, args);
+        assert.equal(x.reason?.code, 'source_auth_rejected', name);
+        assert.equal(x.facts.length, 0, name);
+      }
+      assert.equal(sent(e), before, 'no request after the refusal, to any cluster');
+    } finally { await e.close(); }
+  });
+}
+
+test('a refusal from one cluster cancels a request still waiting on another, and the call answers at once', async () => {
+  const e = await setup({ prism: { requestTimeoutMs: 3000 } });
+  try {
+    e.a.fail = (p) => (p === '/hosts' ? 'hang' : undefined);
+    e.b.fail = (p) => (p === '/hosts' ? 401 : undefined);
+    const t0 = Date.now();
+    const r = await e.call('host_state', {});
+    assert.equal(r.reason?.code, 'source_auth_rejected');
+    assert.ok(Date.now() - t0 < 2000, 'the waiting request was cancelled, not left to time out');
+  } finally { await e.close(); }
+});
+
+for (const status of [401, 403] as const) {
+  test(`a refusal is taken from the status line: HTTP ${status} whose body never ends still stops the client at once`, async () => {
+    const e = await setup({ prism: { requestTimeoutMs: 3000 } });
+    try {
+      e.a.fail = (p) => (p === '/hosts' ? `refuse-hang-${status}` : undefined);
+      const t0 = Date.now();
+      const r = await e.call('host_state', { cluster: 'prod-a' });
+      assert.equal(r.reason?.code, 'source_auth_rejected');
+      assert.ok(Date.now() - t0 < 2000, 'the body was not waited for');
+      e.a.fail = () => undefined;
+      const before = sent(e);
+      assert.equal((await e.call('host_state', {})).reason?.code, 'source_auth_rejected');
+      assert.equal(sent(e), before, 'no request after the refusal');
+    } finally { await e.close(); }
+  });
+}
+
+test('a refusal in an optional read (an ADS subtask) is the answer of the call, not a note, and stops the reads after it', async () => {
+  const e = await setup({ prism: { maxSubtaskReads: 3 } });
+  try {
+    const cu = e.a.cluster.uuid as string;
+    const sid = (i: number) => uuid(780 + i, 'f');
+    e.a.subtasks = [1, 2, 3].map((i) => ({ uuid: sid(i), cluster_uuid: cu, operation_type: 'kVmMigrate', progress_status: 'Succeeded', parent_task_uuid: uuid(77, 'f'), create_time_usecs: US(T0 + 30 * 60_000) }));
+    e.a.tasks = [...e.a.tasks, { uuid: uuid(77, 'f'), cluster_uuid: cu, operation_type: 'kLazanLBStart', progress_status: 'Succeeded', create_time_usecs: US(T0 + 40 * 60_000), subtask_uuid_list: [sid(1), sid(2), sid(3)] }];
+    e.a.fail = (p) => (p === `/tasks/${sid(1)}` ? 403 : undefined);
+    const r = await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: 'kLazanLBStart' });
+    assert.equal(r.status, 'failed');
+    assert.equal(r.reason?.code, 'source_auth_rejected');
+    assert.deepEqual(e.a.requests.filter((q) => q.method === 'GET' && q.path.startsWith('/tasks/')).map((q) => q.path), [`/tasks/${sid(1)}`]);
+  } finally { await e.close(); }
+});
+
+test('other failures (500, timeout, redirect) do not stop the client', async () => {
+  const e = await setup({ prism: { requestTimeoutMs: 500 } });
+  try {
+    for (const f of [500 as const, 'hang' as const, 'redirect' as const]) {
+      e.a.fail = () => f;
+      assert.notEqual((await e.call('host_state', { cluster: 'prod-a' })).reason?.code, 'source_auth_rejected');
+    }
+    e.a.fail = () => undefined;
+    assert.equal((await e.call('host_state', { cluster: 'prod-a' })).status, 'ok');
   } finally { await e.close(); }
 });

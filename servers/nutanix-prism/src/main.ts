@@ -14,7 +14,7 @@ const server = startServer({
   version: VERSION,
   common: cfg.common,
   tools: prismTools(cfg, client),
-  health: () => ({ lastSourceSuccessAt: client.lastSuccessAt() }),
+  health: () => ({ lastSourceSuccessAt: client.lastSuccessAt(), sourceCredentialsRefusedAt: client.refused()?.at ?? null }),
 });
 const stop = () => server.close(() => process.exit(0));
 process.on('SIGTERM', stop);

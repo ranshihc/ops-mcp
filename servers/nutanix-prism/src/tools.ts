@@ -16,7 +16,7 @@ import {
 } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import {
-  API, alertsSpec, checkIdentity, HOSTS, listReasons, readList, VMS, type ListPos, type ListResult, type ListSpec, type PrismClient, type Row,
+  API, alertsSpec, checkIdentity, guardRefusal, HOSTS, listReasons, readList, VMS, type ListPos, type ListResult, type ListSpec, type PrismClient, type Row,
 } from './client.ts';
 import { UUID, type PrismConfig } from './config.ts';
 
@@ -1223,5 +1223,5 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
       },
     },
   ];
-  return tools;
+  return guardRefusal(tools, client);
 }

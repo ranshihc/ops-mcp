@@ -50,6 +50,7 @@ See `config.example.json`. Main blocks: `vcenter` (`url`, `userFile`, `passwordF
 
 - `url` is `https://<vcenter>[:port]` without a path. Certificate and host name checks are always on; a private CA goes in `caFile` (PEM). Plain `http` is accepted only for a loopback host (a local simulator).
 - One server reads one vCenter. The session is reused, opened again once when vCenter ends it, and closed after `idleLogoutSeconds` without calls.
+- **A refused login stops it.** The account may be shared with other programs, and vCenter locks an account after repeated failed logins. So the first login vCenter refuses (wrong or expired password, also when the session is opened again) stops the server from logging in: no login is tried after it, and every tool answers `failed` with `source_auth_rejected` until the server is restarted. `/healthz` shows the time of the refusal as `sourceCredentialsRefusedAt`. A read the account may not do (a missing privilege) does not count as a refused login: it answers `source_permission_denied` and nothing stops. Fix the account or its password file, then restart the server.
 
 <a id="permissions"></a>
 ## Permissions

@@ -70,6 +70,7 @@
 
 - `url` 是 `https://<prism-element>[:port]`。一律檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。純 `http` 只接受 loopback 主機。
 - 每個請求都帶 HTTP Basic 帳密，不保留 Prism session。不跟隨重導向（`source_redirect`）。
+- **被拒絕就停。** 帳號可能和其他程式共用，目錄服務的帳號被拒絕太多次可能會被鎖；而且所有叢集用同一個帳號。所以任何一個叢集第一次回 HTTP 401 或 403，伺服器就不再對任何叢集送請求：還在進行中的請求會取消；在伺服器重新啟動之前，每個 tool 都回 `failed`、`source_auth_rejected`（只有一個叢集或一個選用的讀取被拒也一樣）。`/healthz` 會用 `sourceCredentialsRefusedAt` 顯示被拒絕的時間。先修好帳號或角色，再重新啟動伺服器。
 
 <a id="permissions"></a>
 ## 權限
