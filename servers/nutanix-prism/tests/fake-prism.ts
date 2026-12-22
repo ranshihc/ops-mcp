@@ -2,6 +2,7 @@
 // hosts and alerts by page/count, VMs by offset/length (at most 100), alerts filtered by a time range whose end is
 // inclusive, tasks/list as a POST. Every request is recorded; hooks let a test break a page.
 import { createServer, type Server } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 
@@ -37,12 +38,13 @@ export function uuid(n: number, prefix = 'a'): string {
   return `${prefix.repeat(8)}-0000-4000-8000-${h}`;
 }
 
-export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: Row[]; alerts?: Row[]; tasks?: Row[] }): Promise<FakePrism> {
+/** opts.tls: serve https with this (self-signed) certificate instead of plain http */
+export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: Row[]; alerts?: Row[]; tasks?: Row[] }, opts: { tls?: { key: string; cert: string } } = {}): Promise<FakePrism> {
   const fake: FakePrism = {
     url: '', requests: [], cluster: init.cluster, hosts: init.hosts ?? [], vms: init.vms ?? [], alerts: init.alerts ?? [], tasks: init.tasks ?? [], subtasks: [],
     fail: () => undefined, edit: (_p, _q, b) => b, pageCap: null, close: async () => {},
   };
-  const server: Server = createServer(async (req, res) => {
+  const handler = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const u = new URL(req.url ?? '/', 'http://x');
     const query = Object.fromEntries(u.searchParams.entries());
     const chunks: Buffer[] = [];
@@ -89,10 +91,11 @@ export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: 
       return one ? json(200, one) : json(404, { message: 'no such task' });
     }
     return json(404, { message: 'no such endpoint' });
-  });
+  };
+  const server: Server = opts.tls ? createTlsServer(opts.tls, handler) : createServer(handler);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  fake.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  fake.url = `${opts.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as AddressInfo).port}`;
   fake.close = () => new Promise((r) => { server.closeAllConnections(); server.close(() => r()); });
   return fake;
 }

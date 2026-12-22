@@ -8,6 +8,7 @@
 // service is restarted. The refusal is taken from the status line, before the body is read. guardRefusal makes a
 // refusal that a tool met in one cluster, a later page or an optional read the answer of that call.
 import { createHash } from 'node:crypto';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { basicAuthHeader, httpStatusError, originOf, requestJson, type Fetch } from '../../../shared/src/http.ts';
 import { errorResult } from '../../../shared/src/result.ts';
@@ -85,7 +86,24 @@ export interface PrismClient {
   refused(): { status: number; at: string } | null;
 }
 
-export function prismClient(cfg: PrismConfig, fetchImpl: Fetch = fetch): PrismClient {
+/**
+ * The fetch of the client: the global fetch (certificate and host name checked; a private CA is given to Node with
+ * NODE_EXTRA_CA_CERTS), except for an https request to a host named in prism.unverifiedTlsHosts, which goes over TLS with
+ * no certificate check at all (its own dispatcher; every other host keeps the checks).
+ */
+export function sourceFetch(cfg: PrismConfig): Fetch {
+  const hosts = new Set((cfg.prism.unverifiedTlsHosts ?? []).map((h) => h.toLowerCase()));
+  if (!hosts.size) return fetch;
+  const unverified = new Agent({ connect: { rejectUnauthorized: false } });
+  return (url, init) => {
+    const u = new URL(url);
+    return u.protocol === 'https:' && hosts.has(u.hostname)
+      ? undiciFetch(url, { ...(init as Parameters<typeof undiciFetch>[1]), dispatcher: unverified }) as unknown as Promise<Response>
+      : fetch(url, init);
+  };
+}
+
+export function prismClient(cfg: PrismConfig, fetchImpl: Fetch = sourceFetch(cfg)): PrismClient {
   const auth = basicAuthHeader(cfg.prism.usernameFile, cfg.prism.passwordFile, 'Prism');
   let last: string | null = null;
   let refusal: { status: number; at: string } | null = null;

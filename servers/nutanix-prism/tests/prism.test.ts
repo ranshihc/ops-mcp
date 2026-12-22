@@ -18,6 +18,8 @@ import { prismConfigSchema, type PrismConfig } from '../src/config.ts';
 import { fillMessage, packState, PART_CLUSTERS, prismTools } from '../src/tools.ts';
 import { CursorCodec, MAX_CURSOR } from '../../../shared/src/cursor.ts';
 import { startFakePrism, syntheticCluster, T0, US, uuid, type FakePrism, type Row } from './fake-prism.ts';
+import { makeCert } from '../../../shared/tests/cert.ts';
+import { sourceFetch } from '../src/client.ts';
 
 const TOKEN_OPS = 'test-token-ops-0123456789abcdef';
 const TOKEN_A = 'test-token-team-a-0123456789abcdef';
@@ -1404,4 +1406,53 @@ test('other failures (500, timeout, redirect) do not stop the client', async () 
     e.a.fail = () => undefined;
     assert.equal((await e.call('host_state', { cluster: 'prod-a' })).status, 'ok');
   } finally { await e.close(); }
+});
+
+test('config: unverifiedTlsHosts names https cluster hosts only, once each', () => {
+  const dir = tempDir();
+  const parse = (hosts: string[], url = 'https://pe-a.example.local:9440') => prismConfigSchema.safeParse({
+    common: commonConfig(dir), prism: { usernameFile: 'u', passwordFile: 'p', unverifiedTlsHosts: hosts },
+    clusters: { a: { url, clusterUuid: uuid(1, 'c') }, b: { url: 'https://pe-b.example.local:9440', clusterUuid: uuid(2, 'c') } },
+  }).success;
+  assert.equal(parse(['pe-a.example.local']), true);
+  assert.equal(parse(['PE-A.example.local', 'pe-b.example.local']), true);
+  assert.equal(parse(['pe-c.example.local']), false, 'not a cluster host');
+  assert.equal(parse(['pe-a.example.local', 'pe-a.example.local']), false, 'twice');
+  assert.equal(parse(['127.0.0.1'], 'http://127.0.0.1:9440'), false, 'a plain http cluster');
+  assert.equal(parse([]), false, 'an empty list');
+});
+
+test('unverifiedTlsHosts: a self-signed certificate is accepted only for the hosts named; the refusal stop still holds', async () => {
+  const tlsOpt = { tls: makeCert() };
+  const a = await startFakePrism(syntheticCluster(1, 'prod-a'), tlsOpt);
+  const b = await startFakePrism(syntheticCluster(2, 'prod-b'), tlsOpt);
+  const dir = tempDir();
+  writeFileSync(join(dir, 'user'), PRISM_USER);
+  writeFileSync(join(dir, 'pass'), PRISM_PASS);
+  const mk = (hosts?: string[]) => prismConfigSchema.parse({
+    common: commonConfig(dir),
+    prism: { usernameFile: join(dir, 'user'), passwordFile: join(dir, 'pass'), requestTimeoutMs: 3000, ...(hosts ? { unverifiedTlsHosts: hosts } : {}) },
+    // the same fake twice under two names: 127.0.0.1 is listed, localhost (the other cluster) is not
+    clusters: { 'prod-a': { url: a.url, clusterUuid: a.cluster.uuid }, 'prod-b': { url: b.url.replace('127.0.0.1', 'localhost'), clusterUuid: b.cluster.uuid } },
+  });
+  const d = { signal: AbortSignal.timeout(10_000), remainingMs: () => 10_000 };
+  try {
+    const strict = prismClient(mk());
+    await assert.rejects(strict.call('prod-a', 'GET', '/cluster', null, null, d), (e: { code?: string }) => e.code === 'source_unreachable', 'checked: a self-signed certificate is not trusted');
+    assert.equal(a.requests.length, 0);
+    const cfg = mk(['127.0.0.1']);
+    const open = prismClient(cfg);
+    const info = await open.call('prod-a', 'GET', '/cluster', null, null, d) as Row;
+    assert.equal(info.uuid, a.cluster.uuid);
+    assert.equal(a.requests.at(-1)?.auth, 'Basic ' + Buffer.from(`${PRISM_USER}:${PRISM_PASS}`).toString('base64'));
+    await assert.rejects(open.call('prod-b', 'GET', '/cluster', null, null, d), (e: { code?: string }) => e.code === 'source_unreachable', 'a host not named keeps the check');
+    assert.equal(b.requests.length, 0);
+    assert.equal(sourceFetch(mk()), fetch, 'without the list the global fetch is used as before');
+    a.fail = () => 401;
+    await assert.rejects(open.call('prod-a', 'GET', '/hosts', null, null, d), (e: { code?: string }) => e.code === 'source_auth_rejected');
+    a.fail = () => undefined;
+    const before = a.requests.length;
+    await assert.rejects(open.call('prod-a', 'GET', '/cluster', null, null, d), (e: { code?: string }) => e.code === 'source_auth_rejected');
+    assert.equal(a.requests.length, before, 'no request after the refusal');
+  } finally { await a.close(); await b.close(); }
 });

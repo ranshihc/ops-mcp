@@ -1,6 +1,9 @@
 // nutanix-prism configuration. Each cluster is one Prism Element endpoint, registered by the deployer with the cluster's
 // UUID: data from an endpoint that answers for another cluster (for example a Prism Central registered by mistake) is
 // never counted as this cluster's. One read-only account (Prism Viewer) is used for every cluster.
+// The certificate and host name are checked, except for the Prism hosts named one by one in prism.unverifiedTlsHosts (an
+// opt-in for clusters that still have the self-signed certificate Prism made, which names no host): those are read over
+// TLS without any certificate check.
 import { z } from 'zod';
 import { commonSchema } from '../../../shared/src/config.ts';
 import { sourceUrlSchema } from '../../../shared/src/http.ts';
@@ -28,6 +31,12 @@ export const prismConfigSchema = z.object({
     maxTasks: z.number().int().min(1).max(5000).default(5000),
     /** most subtasks of listed load-balancer (ADS) tasks read, one request each, in one answer; 0 reads none */
     maxSubtaskReads: z.number().int().min(0).max(200).default(20),
+    /**
+     * opt-in: Prism hosts (the host name of a cluster url, one by one) read over TLS WITHOUT checking the certificate or
+     * the host name. Anyone on the path could stand in for Prism and receive the account's password (sent on every
+     * request). Only for clusters whose certificate cannot be checked (the self-signed one Prism made names no host).
+     */
+    unverifiedTlsHosts: z.array(z.string().min(1).max(253)).min(1).max(200).optional(),
   }).strict(),
   // at most 200 clusters: a cursor keeps one mark per cluster (see PART_CLUSTERS in tools.ts)
   clusters: z.record(z.string().regex(CLUSTER_KEY), z.object({
@@ -45,6 +54,17 @@ export const prismConfigSchema = z.object({
   /** byte cap of one free-text field (alert and task messages) after masking */
   messageBytes: z.number().int().min(50).max(4000).default(500),
   toolTimeoutMs: z.number().int().min(1000).max(180_000).default(30_000),
-}).strict();
+}).strict().superRefine((c, ctx) => {
+  const listed = c.prism.unverifiedTlsHosts;
+  if (!listed) return;
+  const https = new Set(Object.values(c.clusters).filter((k) => new URL(k.url).protocol === 'https:').map((k) => new URL(k.url).hostname));
+  const seen = new Set<string>();
+  listed.forEach((h, i) => {
+    const v = h.toLowerCase();
+    if (seen.has(v)) ctx.addIssue({ code: 'custom', path: ['prism', 'unverifiedTlsHosts', i], message: 'listed twice' });
+    else if (!https.has(v)) ctx.addIssue({ code: 'custom', path: ['prism', 'unverifiedTlsHosts', i], message: 'must be the host name of an https cluster url' });
+    seen.add(v);
+  });
+});
 
 export type PrismConfig = z.infer<typeof prismConfigSchema>;
