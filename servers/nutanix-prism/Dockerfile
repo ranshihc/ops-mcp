@@ -2,7 +2,8 @@
 #   docker build -f servers/nutanix-prism/Dockerfile --build-arg VERSION=<version> -t ops-mcp-nutanix-prism .
 # Node runs the TypeScript sources directly (type stripping); nothing is compiled. Only the paths below are copied.
 # The base image is the current Node LTS pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
-# A private CA for Prism Element is added with NODE_EXTRA_CA_CERTS (mount the PEM file); certificate checks stay on.
+# A private CA for Prism Element is added with NODE_EXTRA_CA_CERTS (mount the PEM file); certificate checks stay on,
+# except for the Prism hosts named in prism.unverifiedTlsHosts (opt-in, see the README).
 FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./

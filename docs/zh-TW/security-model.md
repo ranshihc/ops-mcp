@@ -39,6 +39,7 @@
 - 只送出 [accounts-and-permissions](accounts-and-permissions.md#nutanix-prism) 列出的請求：`GET` 的清單與明細（工作明細只用 UUID），以及讀取用的 `POST /tasks/list`。拒絕重導向。
 - 每個叢集都綁定它的 UUID：回答別的叢集的端點，資料絕不算成登記的叢集的。
 - 使用 `https` 並檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS`。純 `http` 只接受 loopback 主機。
+- 需要明確開啟的例外：`prism.unverifiedTlsHosts` 逐一列出 Prism 主機（每一個都必須是某個 https 叢集 url 的主機；其他情況載入時就被拒絕），這些主機以 TLS 連線但不檢查憑證與主機名稱，給還在用 Prism 自己產生的自簽憑證的叢集；server 啟動時會寫一筆警告。路徑上的任何人都能假冒 Prism，收到每個請求都會帶的帳號密碼，也能竄改回答；只用在可信任的網路上，並請優先讓憑證有正確的主機名稱。
 - 告警與工作訊息會遮蔽並限制長度（`messageBytes`）。
 
 <a id="hpe-ilo"></a>

@@ -66,9 +66,10 @@
 <a id="configuration"></a>
 ## 設定
 
-見 `config.example.json`。主要區塊：`prism`（`usernameFile`、`passwordFile`、`requestTimeoutMs`、`pageSize`、`maxPages`、`maxTasks`、`maxSubtaskReads`）、`clusters`（`url`、`clusterUuid`、`description`）、`maxWindowDays`、`maxRows`、`sourceText`、`messageBytes`、`toolTimeoutMs`，以及共用的 `common` 區塊。
+見 `config.example.json`。主要區塊：`prism`（`usernameFile`、`passwordFile`、`requestTimeoutMs`、`pageSize`、`maxPages`、`maxTasks`、`maxSubtaskReads`、`unverifiedTlsHosts`）、`clusters`（`url`、`clusterUuid`、`description`）、`maxWindowDays`、`maxRows`、`sourceText`、`messageBytes`、`toolTimeoutMs`，以及共用的 `common` 區塊。
 
-- `url` 是 `https://<prism-element>[:port]`。一律檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。純 `http` 只接受 loopback 主機。
+- `url` 是 `https://<prism-element>[:port]`。會檢查憑證與主機名稱；私有 CA 用 `NODE_EXTRA_CA_CERTS` 提供。純 `http` 只接受 loopback 主機。
+- 需要明確開啟的例外（給還在用 Prism 自己產生的自簽憑證的叢集；那張憑證上沒有主機名稱，任何檢查都過不了）：`prism.unverifiedTlsHosts` 逐一列出 Prism 主機（每一個都必須是某個 https 叢集 `url` 的主機名稱），這些主機以 TLS 連線但**完全不檢查憑證與主機名稱**。連線仍然加密，但路徑上的人可以假冒 Prism，收到每個請求都會帶的帳號密碼；server 啟動時會寫一筆警告。請優先讓憑證有正確的主機名稱；只用在可以信任、讓這個帳號這樣傳送的網路上。
 - 每個請求都帶 HTTP Basic 帳密，不保留 Prism session。不跟隨重導向（`source_redirect`）。
 - **被拒絕就停。** 帳號可能和其他程式共用，目錄服務的帳號被拒絕太多次可能會被鎖；而且所有叢集用同一個帳號。所以任何一個叢集第一次回 HTTP 401 或 403，伺服器就不再對任何叢集送請求：還在進行中的請求會取消；在伺服器重新啟動之前，每個 tool 都回 `failed`、`source_auth_rejected`（只有一個叢集或一個選用的讀取被拒也一樣）。`/healthz` 會用 `sourceCredentialsRefusedAt` 顯示被拒絕的時間。先修好帳號或角色，再重新啟動伺服器。
 

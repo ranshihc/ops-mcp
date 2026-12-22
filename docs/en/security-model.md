@@ -39,6 +39,7 @@
 - Only the requests listed in [accounts-and-permissions](accounts-and-permissions.md#nutanix-prism) are sent: `GET` lists and details (task details by UUID only), and `POST /tasks/list`, which reads. Redirects are refused.
 - Each cluster is bound to its UUID: data from an endpoint that answers for another cluster is never counted as the registered cluster's.
 - `https` with certificate and host name checks; a private CA with `NODE_EXTRA_CA_CERTS`. Plain `http` is accepted only for a loopback host.
+- Opt-in exception: `prism.unverifiedTlsHosts` names Prism hosts one by one (each the host of an https cluster url; anything else is refused at load) that are read over TLS with no certificate or host name check, for clusters that still have Prism's own self-signed certificate; the server writes a warning at start. Anyone on the path could stand in for Prism and receive the account's password (sent on every request) and change the answers; use it only on a trusted network, and prefer a certificate that names the host.
 - Alert and task messages are masked and capped (`messageBytes`).
 
 <a id="hpe-ilo"></a>
