@@ -1396,6 +1396,98 @@ test('a refusal in an optional read (an ADS subtask) is the answer of the call, 
   } finally { await e.close(); }
 });
 
+// ---- one request at a time to each Prism --------------------------------------------------------------------------
+
+const withAuth = (fp: FakePrism) => fp.requests.filter((q) => q.auth?.startsWith('Basic ')).length;
+
+for (const status of [401, 403]) {
+  test(`calls that come together send the account to one Prism once: HTTP ${status} is met once, the other calls are refused without a request`, async () => {
+    const e = await setup();
+    try {
+      e.a.delay = () => 200;
+      e.a.fail = () => status;
+      const rs = await Promise.all([1, 2, 3].map(() => e.call('cluster_summary', { cluster: 'prod-a' })));
+      for (const r of rs) assert.equal(r.reason?.code, 'source_auth_rejected');
+      assert.equal(withAuth(e.a), 1, 'one request with the account, not one per call');
+      assert.equal(e.a.maxInFlight, 1);
+      e.a.fail = () => undefined;
+      const before = sent(e);
+      assert.equal((await e.call('cluster_summary', {})).reason?.code, 'source_auth_rejected');
+      assert.equal(sent(e), before, 'no request after the refusal');
+    } finally { await e.close(); }
+  });
+}
+
+test('calls that come together to two Prisms: each Prism is refused at most once, and nothing is sent after the refusal', async () => {
+  const e = await setup();
+  try {
+    e.a.delay = () => 200; e.b.delay = () => 200;
+    e.a.fail = () => 401; e.b.fail = () => 401;
+    const rs = await Promise.all([1, 2, 3].map(() => e.call('cluster_summary', {})));
+    for (const r of rs) assert.equal(r.reason?.code, 'source_auth_rejected');
+    assert.ok(withAuth(e.a) <= 1 && withAuth(e.b) <= 1, `a ${withAuth(e.a)}, b ${withAuth(e.b)}`);
+    assert.ok(e.a.maxInFlight <= 1 && e.b.maxInFlight <= 1);
+    e.a.fail = () => undefined; e.b.fail = () => undefined;
+    const before = sent(e);
+    for (const [name, args] of EVERY_CALL) assert.equal((await e.call(name, args)).reason?.code, 'source_auth_rejected', name);
+    assert.equal(sent(e), before, 'no request after the refusal, to any Prism');
+  } finally { await e.close(); }
+});
+
+test('calls that come together are all answered; one request at a time to each Prism, the two Prisms at the same time', async () => {
+  const e = await setup();
+  try {
+    e.a.delay = () => 30; e.b.delay = () => 30;
+    const calls: [string, Record<string, unknown>][] = [
+      ['cluster_summary', {}], ['host_state', {}], ['vm_state', { vm: 'vm-prod-a-1' }], ['alerts', { window: HOUR }], ['recent_tasks', { window: HOUR }], ['cluster_summary', {}],
+    ];
+    const rs = await Promise.all(calls.map(([n, a]) => e.call(n, a)));
+    for (const [i, r] of rs.entries()) assert.notEqual(r.status, 'failed', calls[i]![0]);
+    assert.equal(e.a.maxInFlight, 1);
+    assert.equal(e.b.maxInFlight, 1);
+    // the two Prisms were read at the same time: some request to b started while one to a was being answered
+    e.a.maxInFlight = 0; e.b.maxInFlight = 0;
+    let both = false;
+    e.a.delay = () => { if (e.b.inFlight > 0) both = true; return 100; };
+    e.b.delay = () => { if (e.a.inFlight > 0) both = true; return 100; };
+    await e.call('cluster_summary', {});
+    assert.ok(both, 'the two Prisms are not read one after the other');
+  } finally { await e.close(); }
+});
+
+test('a call that waits its turn ends at its deadline, and the requests after it still run', async () => {
+  const e = await setup({ prism: { requestTimeoutMs: 500 } });
+  try {
+    e.a.fail = (p) => (p === '/cluster' ? 'hang' : undefined);
+    const t0 = Date.now();
+    const rs = await Promise.all([1, 2].map(() => e.call('cluster_summary', { cluster: 'prod-a' })));
+    for (const r of rs) { assert.equal(r.status, 'failed'); assert.notEqual(r.reason?.code, 'source_auth_rejected'); }
+    assert.equal(e.a.maxInFlight, 1);
+    assert.ok(Date.now() - t0 < 5000);
+    e.a.fail = () => undefined;
+    assert.equal((await e.call('cluster_summary', { cluster: 'prod-a' })).status, 'ok', 'the queue is not left blocked');
+  } finally { await e.close(); }
+});
+
+// the accepted limit (Ran 2026-12-23): a request given up on its timeout is not known to be refused, so the next one is
+// sent; once a refusal is answered in time, nothing more is sent
+test('a refusal slower than the request timeout is not seen: the next call sends the account; after a refusal seen, nothing', async () => {
+  const e = await setup({ prism: { requestTimeoutMs: 500 } });
+  try {
+    let n = 0;
+    e.a.delay = () => (n++ === 0 ? 900 : 0);
+    e.a.fail = () => 401;
+    const rs = await Promise.all([1, 2].map(() => e.call('cluster_summary', { cluster: 'prod-a' })));
+    assert.equal(rs[0]!.reason?.code, 'timeout');
+    assert.equal(rs[1]!.reason?.code, 'source_auth_rejected');
+    assert.equal(withAuth(e.a), 2, 'the timed-out request and the next one both carried the account');
+    assert.equal(e.a.maxInFlight, 1, 'the next was sent only after the client gave up the first');
+    const before = sent(e);
+    assert.equal((await e.call('cluster_summary', {})).reason?.code, 'source_auth_rejected');
+    assert.equal(sent(e), before, 'no request after the refusal seen');
+  } finally { await e.close(); }
+});
+
 test('other failures (500, timeout, redirect) do not stop the client', async () => {
   const e = await setup({ prism: { requestTimeoutMs: 500 } });
   try {

@@ -7,6 +7,10 @@
 // cancelled, no request is sent after it to any cluster, and every tool answers source_auth_rejected until the
 // service is restarted. The refusal is taken from the status line, before the body is read. guardRefusal makes a
 // refusal that a tool met in one cluster, a later page or an optional read the answer of that call.
+// At most one request is in flight to a Prism at a time (calls that come together wait their turn), so two calls cannot
+// both send the account before a refusal that is answered in time: after the first refusal seen, no request carries the
+// account. A request given up on its timeout (or its deadline) before Prism answered ends its turn: Prism may still have
+// counted it as a refused login, and the next request is then sent. Different Prisms are still read at the same time.
 import { createHash } from 'node:crypto';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { ToolError } from '../../../shared/src/errors.ts';
@@ -124,6 +128,26 @@ export function prismClient(cfg: PrismConfig, fetchImpl: Fetch = sourceFetch(cfg
     }
     return res;
   };
+  // one queue per Prism (its origin: two cluster names on one url are one Prism); a request starts only when the one
+  // before it has ended, and is not sent if the account was refused meanwhile or the call's deadline passed
+  const turns = new Map<string, Promise<void>>();
+  const takeTurn = async (origin: string, signal: AbortSignal): Promise<() => void> => {
+    const before = turns.get(origin) ?? Promise.resolve();
+    let done!: () => void;
+    const mine = new Promise<void>((r) => { done = r; });
+    const tail = before.then(() => mine);
+    turns.set(origin, tail);
+    void tail.then(() => { if (turns.get(origin) === tail) turns.delete(origin); });
+    if (!signal.aborted) {
+      await new Promise<void>((resolve) => {
+        const off = () => { signal.removeEventListener('abort', off); resolve(); };
+        signal.addEventListener('abort', off);
+        void before.then(off);
+      });
+    }
+    if (signal.aborted) { done(); return () => {}; }   // gave up waiting: the turn is passed on when the one before ends
+    return done;
+  };
   return {
     lastSuccessAt: () => last,
     refused: () => (refusal ? { ...refusal } : null),
@@ -131,25 +155,34 @@ export function prismClient(cfg: PrismConfig, fetchImpl: Fetch = sourceFetch(cfg
       if (refusal) throw refusedError(refusal);
       const c = cfg.clusters[cluster];
       if (!c) throw new Error('unregistered cluster');
-      const left = d.remainingMs() - 200;
-      if (left <= 0) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
-      const qs = query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '';
-      let res;
+      const origin = originOf(c.url);
+      const signal = AbortSignal.any([d.signal, stopAll.signal]);
+      const endTurn = await takeTurn(origin, signal);
       try {
-        res = await requestJson(guarded, {
-          method, url: originOf(c.url) + BASE + path + qs, body: body ?? undefined,
-          headers: { authorization: auth }, timeoutMs: Math.min(cfg.prism.requestTimeoutMs, left),
-          maxBytes: cfg.prism.maxResponseBytes, signal: AbortSignal.any([d.signal, stopAll.signal]), label: LABEL,
-        });
-      } catch (err) {
-        if (refusal) throw refusedError(refusal);   // refused, or cancelled because another request was refused
-        throw err;
+        // checked again after the wait: a refusal of another call, or the deadline, while this one waited
+        if (refusal) throw refusedError(refusal);
+        const left = d.remainingMs() - 200;
+        if (left <= 0 || d.signal.aborted) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
+        const qs = query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '';
+        let res;
+        try {
+          res = await requestJson(guarded, {
+            method, url: origin + BASE + path + qs, body: body ?? undefined,
+            headers: { authorization: auth }, timeoutMs: Math.min(cfg.prism.requestTimeoutMs, left),
+            maxBytes: cfg.prism.maxResponseBytes, signal, label: LABEL,
+          });
+        } catch (err) {
+          if (refusal) throw refusedError(refusal);   // refused, or cancelled because another request was refused
+          throw err;
+        }
+        if (res.status === 401 || res.status === 403) throw refusedError(latch(res.status));   // not reached (guarded throws first)
+        if (res.status < 200 || res.status > 299) throw httpStatusError(res.status, LABEL);
+        if (!res.body || typeof res.body !== 'object' || Array.isArray(res.body)) throw new ToolError('failed', 'source_shape', 'the Prism answer is not a JSON object');
+        last = new Date().toISOString();
+        return res.body;
+      } finally {
+        endTurn();
       }
-      if (res.status === 401 || res.status === 403) throw refusedError(latch(res.status));   // not reached (guarded throws first)
-      if (res.status < 200 || res.status > 299) throw httpStatusError(res.status, LABEL);
-      if (!res.body || typeof res.body !== 'object' || Array.isArray(res.body)) throw new ToolError('failed', 'source_shape', 'the Prism answer is not a JSON object');
-      last = new Date().toISOString();
-      return res.body;
     },
   };
 }
