@@ -251,8 +251,27 @@ function normStatus(v: unknown): string | null {
   return (/^k[A-Z]/.test(s) ? s.slice(1) : s).toLowerCase();
 }
 
-/** The operation of a load-balancer (ADS) task: Prism keeps the VM moves it starts as subtasks, not in tasks/list. */
-const ADS_OPERATION = 'klazanlbstart';
+/**
+ * Whether a task's operation type (as Prism wrote it) is the one asked for. Prism writes the same operation with and without a
+ * leading k (seen on AOS 6.5: VmMigrate and kVmMigrate in one cluster), as it does the status (normStatus). Whether a k is
+ * that prefix is read from Prism's side, where the name is PascalCase:
+ *  - the same text, case ignored (as rc.11: kvmmigrate finds kVmMigrate);
+ *  - Prism's k before a capital dropped (VmMigrate, vmmigrate find kVmMigrate);
+ *  - Prism's name begins with a capital and the question is that name with a k before it (kVmMigrate, kvmmigrate find
+ *    VmMigrate).
+ * A lower-case name of Prism's is never cut or extended (kitchen and itchen stay apart); nothing matches a part of a name.
+ * The facts keep the type as Prism wrote it.
+ */
+function opMatches(asked: string, v: unknown): boolean {
+  const s = str(v);
+  if (!s) return false;
+  const q = asked.toLowerCase(), r = s.toLowerCase();
+  return r === q || (/^k[A-Z]/.test(s) && r.slice(1) === q) || (/^[A-Z]/.test(s) && q === 'k' + r);
+}
+
+/** The operation of a load-balancer (ADS) task, case ignored: kLazanLBStart, or the same without its k. Prism keeps the VM
+ * moves it starts as subtasks, not in tasks/list. */
+const isAdsOperation = (v: unknown): boolean => ['klazanlbstart', 'lazanlbstart'].includes(lc(v) ?? '');
 /** subtask reads stop when less than this is left of the tool's time */
 const SUBTASK_TIME_LEFT_MS = 2000;
 
@@ -1055,7 +1074,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
         window: windowInput,
         cluster: clusterArg,
         vm: z.string().max(253).optional().describe('only tasks on this VM (name or UUID)'),
-        operation: z.string().max(100).optional().describe('only this Prism operation type, e.g. VmMigrate (case-insensitive)'),
+        operation: z.string().max(100).optional().describe('only this Prism operation type, e.g. VmMigrate (case-insensitive; Prism writes some types with a leading k, as kVmMigrate: both forms match)'),
         status: z.enum(TASK_STATUSES).optional(),
         limit: z.number().int().optional().describe(`tasks listed, default 20, at most ${cfg.maxRows}`),
       },
@@ -1063,7 +1082,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
         const clusters = pickClusters(cfg, ctx, args.cluster);
         const w = timeWindow(args.window, cfg.maxWindowDays);
         const vq = args.vm === undefined ? null : plainText(args.vm, 'vm', 253).toLowerCase();
-        const op = args.operation === undefined ? null : plainText(args.operation, 'operation', 100).toLowerCase();
+        const op = args.operation === undefined ? null : plainText(args.operation, 'operation', 100);
         const status = args.status === undefined ? null : String(args.status);
         if (status !== null && !(TASK_STATUSES as readonly string[]).includes(status)) throw new ToolError('invalid_param', 'invalid_enum', `status must be one of: ${TASK_STATUSES.join(', ')}`);
         const limit = limitOf(args.limit, 20);
@@ -1150,7 +1169,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
           for (const t of o.value.rows) {
             const ct = int(t.create_time_usecs)!;
             if (ct < startUs || ct >= endUs) continue;
-            if (op !== null && lc(t.operation_type) !== op) continue;
+            if (op !== null && !opMatches(op, t.operation_type)) continue;
             if (status !== null && normStatus(t.progress_status) !== status) continue;
             const vmUuids = o.value.vmUuids;
             if (vmUuids) {
@@ -1169,7 +1188,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
         let outOfTime = false;
         for (const { cluster, t } of hits.slice(0, limit)) {
           const parent = str(t.uuid);
-          if (!parent || lc(t.operation_type) !== ADS_OPERATION || !Array.isArray(t.subtask_uuid_list)) continue;
+          if (!parent || !isAdsOperation(t.operation_type) || !Array.isArray(t.subtask_uuid_list)) continue;
           const rowsOf: Row[] = [];
           subs.set(parent, rowsOf);
           const want = cfg.clusters[cluster]!.clusterUuid;
@@ -1236,7 +1255,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
         };
         r.limitations.push(...reasons);
         if (hits.length > limit) r.limitations.push(`only the newest ${limit} of ${hits.length} tasks are listed`);
-        r.limitations.push(`subtasks are counted (subtasks); only the subtasks of listed load-balancer (ADS, ${ADS_OPERATION}) tasks are read, one request each and at most ${cfg.prism.maxSubtaskReads} in one answer, and shown as subtaskRows. `
+        r.limitations.push(`subtasks are counted (subtasks); only the subtasks of listed load-balancer (ADS, kLazanLBStart) tasks are read, one request each and at most ${cfg.prism.maxSubtaskReads} in one answer, and shown as subtaskRows. `
           + 'A subtask names the two nodes of a move without saying which is the source; a subtask Prism lists on its own appears as its own row');
         if (subUnread) r.limitations.push(`${subUnread} subtasks of listed tasks were not read (the cap is ${cfg.prism.maxSubtaskReads} reads in one answer)`);
         if (subFailed) r.limitations.push(`${subFailed} subtask reads failed or did not match their parent task, so those subtasks are missing from subtaskRows`);

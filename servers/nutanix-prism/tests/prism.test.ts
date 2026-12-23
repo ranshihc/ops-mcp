@@ -369,6 +369,24 @@ test('recent_tasks: window, filters, masked messages, and a cut task list', asyn
     assert.match(String((failed.sourceText as Row).message), /token=\[REDACTED\]/);
     assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, status: 'succeeded' })).count.value, 1);
     assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: 'vmmigrate' })).count.value, 1);
+    // O-1: Prism writes the same operation with and without a leading k (AOS 6.5: VmMigrate and kVmMigrate in one cluster)
+    e.a.tasks = [...e.a.tasks, { uuid: uuid(91, 'f'), cluster_uuid: e.a.cluster.uuid, operation_type: 'kVmMigrate', progress_status: 'kSucceeded', percentage_complete: 100, create_time_usecs: US(T0 + 50 * 60_000), entity_list: [] }];
+    // every case of either form finds both (Codex P1-01: kvmmigrate, KVMMIGRATE and KVmMigrate found kVmMigrate in rc.11)
+    for (const asked of ['VmMigrate', 'kVmMigrate', 'vmmigrate', 'VMMIGRATE', 'kvmmigrate', 'KVMMIGRATE', 'KVmMigrate', 'kVMMIGRATE']) {
+      const m = await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: asked });
+      assert.equal(m.count.value, 2, asked);
+      assert.equal(m.count.precision, 'exact', asked);
+      assert.deepEqual(m.facts.map((x) => (x as Row).operation).sort(), ['VmMigrate', 'kVmMigrate'], asked);
+    }
+    assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: 'kVmPowerOn' })).count.value, 1);
+    assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: 'Migrate' })).count.value, 0);
+    assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: 'mMigrate' })).count.value, 0);
+    // a lower-case name of Prism's is never cut or extended: kitchen and itchen stay apart
+    e.a.tasks = [...e.a.tasks, ...['kitchen', 'itchen'].map((op, i) => ({ uuid: uuid(92 + i, 'f'), cluster_uuid: e.a.cluster.uuid, operation_type: op, progress_status: 'Succeeded', create_time_usecs: US(T0 + (51 + i) * 60_000), entity_list: [] }))];
+    for (const asked of ['kitchen', 'itchen', 'KITCHEN']) {
+      const m = await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, operation: asked });
+      assert.deepEqual(m.facts.map((x) => (x as Row).operation), [asked.toLowerCase()], asked);
+    }
     const byName = await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, vm: 'vm-prod-a-2' });
     assert.equal(byName.count.value, 1);
     assert.equal((await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR, vm: e.a.vms[0]!.uuid as string })).count.value, 1);
@@ -1422,6 +1440,22 @@ for (const status of [401, 403] as const) {
     } finally { await e.close(); }
   });
 }
+
+test('ADS: kLazanLBStart and LazanLBStart, in any case, have their subtasks read; another operation does not (Codex P1-01)', async () => {
+  const e = await setup();
+  try {
+    const cu = e.a.cluster.uuid as string;
+    const ops = ['kLazanLBStart', 'klazanlbstart', 'KLAZANLBSTART', 'LazanLBStart', 'lazanlbstart', 'kLazanLBStop'];
+    e.a.subtasks = ops.map((_, i) => ({ uuid: uuid(800 + i, 'f'), cluster_uuid: cu, operation_type: 'kVmMigrate', progress_status: 'Succeeded', parent_task_uuid: uuid(810 + i, 'f'), create_time_usecs: US(T0 + 30 * 60_000) }));
+    e.a.tasks = [...e.a.tasks, ...ops.map((op, i) => ({ uuid: uuid(810 + i, 'f'), cluster_uuid: cu, operation_type: op, progress_status: 'Succeeded', create_time_usecs: US(T0 + (40 + i) * 60_000), subtask_uuid_list: [uuid(800 + i, 'f')] }))];
+    const r = await e.call('recent_tasks', { cluster: 'prod-a', window: HOUR });
+    assert.equal(r.status, 'ok');
+    const by = new Map(r.facts.map((x) => [(x as Row).operation, x as Row]));
+    for (const op of ops.slice(0, 5)) assert.equal(((by.get(op)!.subtaskRows as Row[]) ?? []).length, 1, op);
+    assert.equal(by.get('kLazanLBStop')!.subtaskRows, undefined);
+    assert.equal(e.a.requests.filter((q) => q.method === 'GET' && q.path.startsWith('/tasks/')).length, 5);
+  } finally { await e.close(); }
+});
 
 test('a refusal in an optional read (an ADS subtask) is the answer of the call, not a note, and stops the reads after it', async () => {
   const e = await setup({ prism: { maxSubtaskReads: 3 } });
