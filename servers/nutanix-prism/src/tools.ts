@@ -122,10 +122,26 @@ function unreadableFields(row: Row, spec: Record<string, [string, 'str' | 'bool'
 }
 const withUnreadable = (fact: Record<string, unknown>, bad: string[]): Record<string, unknown> => (bad.length ? { ...fact, unreadableFields: bad } : fact);
 
+/**
+ * Whether a host is in maintenance, as one rule for every tool: true when Prism's flag is true or the hypervisor is in or
+ * entering maintenance (whatever the flag says); false when the flag is false; Prism leaves the flag null on hosts that were
+ * never put in maintenance (seen on AOS 6.5: most hosts null, the rest false), so a null or missing flag with the AHV hypervisor
+ * in its normal state (kAcropolisNormal) is false too. Anything else (a null flag with another or no hypervisor state, a flag
+ * that is not true/false) is not known: null.
+ */
+export function maintenanceOf(h: Row): boolean | null {
+  const flag = h.host_in_maintenance_mode;
+  const hv = typeof h.hypervisor_state === 'string' ? h.hypervisor_state.toLowerCase() : null;
+  if (flag === true || (hv !== null && hv.includes('maintenance'))) return true;
+  if (flag === false) return false;
+  if ((flag === null || flag === undefined) && hv === 'kacropolisnormal') return false;
+  return null;
+}
+
 function hostFact(cluster: string, h: Row): Record<string, unknown> {
   return withUnreadable({
     cluster, name: str(h.name), uuid: str(h.uuid), state: str(h.state),
-    maintenanceMode: bool(h.host_in_maintenance_mode), degraded: bool(h.is_degraded),
+    maintenanceMode: maintenanceOf(h), degraded: bool(h.is_degraded),
     hypervisorState: str(h.hypervisor_state), acropolisConnectionState: str(h.acropolis_connection_state),
     hypervisorAddress: str(h.hypervisor_address), cvmAddress: str(h.service_vmexternal_ip), ipmiAddress: str(h.ipmi_address),
     vmCount: int(h.num_vms),
@@ -180,6 +196,12 @@ function markPartial(r: ToolResult, reason: string, note: string = reason): void
 function flagUnreadable(r: ToolResult, what: string): void {
   const bad = r.facts.filter((f) => Array.isArray((f as Record<string, unknown>).unreadableFields)).length;
   if (bad) markPartial(r, `${bad} ${what} listed carry a field that Prism returned in a form that cannot be read (named in unreadableFields): it shows null, but its value is unknown, not absent`);
+}
+/** hosts listed whose maintenance or degraded state is not known (null, by maintenanceOf or a null degraded flag): partial, as in
+ * cluster_summary; hosts already named by flagUnreadable are not counted again */
+function flagUnknownHostState(r: ToolResult): void {
+  const n = r.facts.filter((f) => !Array.isArray(f.unreadableFields) && (f.maintenanceMode === null || f.degraded === null)).length;
+  if (n) markPartial(r, `${n} host(s) listed have a maintenance or degraded state that Prism does not give (maintenanceMode or degraded is null): unknown, not "no"`);
 }
 
 function windowTime(w: { requested: ParsedWindow['requested']; effective: ParsedWindow['effective'] }, first: string | null, last: string | null): ToolResult['time'] {
@@ -547,10 +569,11 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
                 // a host can change state between parts, so the states' maxima are not added up: the total is the most distinct hosts found in one part
                 const hn = Object.values(hs).reduce((x, n) => x + n, 0);
                 if (resumed) { keepMost(a.hs, hs); a.ht = Math.max(a.ht, hn); } else { a.hs = hs; a.ht = hn; }
-                a.hm = most(a.hm, l.rows.filter((h) => h.host_in_maintenance_mode === true).length);
+                a.hm = most(a.hm, l.rows.filter((h) => maintenanceOf(h) === true).length);
                 a.hd = most(a.hd, l.rows.filter((h) => h.is_degraded === true).length);
-                // a host whose maintenance or degraded flag is not true/false may be in maintenance or degraded: the counts are lower bounds
-                if (l.rows.some((h) => typeof h.host_in_maintenance_mode !== 'boolean' || typeof h.is_degraded !== 'boolean')) { a.hf = 1; a.hx = 1; }
+                // a host whose maintenance state is not known (maintenanceOf) or whose degraded flag is not true/false may be in
+                // maintenance or degraded: the counts are lower bounds
+                if (l.rows.some((h) => maintenanceOf(h) === null || typeof h.is_degraded !== 'boolean')) { a.hf = 1; a.hx = 1; }
                 if (unproven) a.hx = 1;
               } else {
                 const vp: Record<string, number> = {};
@@ -611,7 +634,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
           if (carried.size) {
             const names = [...carried].map((i) => clusters[i]!);
             markPartial(r, 'some listed clusters have lower-bound flag counts (complete: false)',
-              `${names.length} cluster(s) listed in this or an earlier part have hosts whose maintenance or degraded flag cannot be read, so their inMaintenance and degraded counts are lower bounds (complete: false there): ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`);
+              `${names.length} cluster(s) listed in this or an earlier part have hosts whose maintenance or degraded state Prism does not give, so their inMaintenance and degraded counts are lower bounds (complete: false there): ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`);
           }
           if (k < items.length) r.limitations.push(`${items.length - k} cluster summaries did not fit the response limit; nextCursor reads those clusters again`);
           if (part > 1 || cursor) r.limitations.push('each part lists the clusters it read; a cluster whose lists go on into the next part is listed again there with its totals so far');
@@ -669,6 +692,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
             const r = result(s2, cursor, items.length);
             r.facts = shown;
             flagUnreadable(r, 'hosts');
+            flagUnknownHostState(r);
             flagCarried(r, before, 'hosts');
             r.count = (allRead(s2, clusters, cursor) ? exactCount : lowerBoundCount)(n, 'hosts', 'hosts in the clusters asked');
             if (k < items.length) {
@@ -695,6 +719,7 @@ export function prismTools(cfg: PrismConfig, client: PrismClient): ToolDef[] {
         if (!prev.length && !now.length && allRead(st, clusters, cursor) && !gap) return notFound(ctx, `no host "${args.host}" in the clusters asked`, r, r.coverage);
         r.facts = now.length ? now : prev;
         flagUnreadable(r, 'hosts');
+        flagUnknownHostState(r);
         r.count = now.length || prev.length ? notApplicableCount() : lowerBoundCount(0, 'hosts', `hosts matching "${args.host}"`);
         if (prev.length) r.limitations.push(Array.isArray(prev[0]!.unreadableFields) ? `the host was found in part ${String(prev[0]!.part)}, where ${(prev[0]!.unreadableFields as string[]).join(', ')} could not be read: that is unknown, not absent` : `the host was found in part ${String(prev[0]!.part)}, where its state was listed in full`);
         if (!prev.length && !now.length && !cursor && !gap) r.limitations.push('the host was not in what could be read; it may be in the part that was not read');

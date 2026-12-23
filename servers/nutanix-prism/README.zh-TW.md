@@ -31,7 +31,8 @@
   - `host_state` 與 `vm_state` 的查詢：名稱、UUID 或位址讀不了、又沒有被其他欄位比對到的列，可能就是要找的資產，所以什麼都沒找到時不會回 `not_found`。帶 `host` 的 `vm_state`：開機中（或電源狀態讀不了）而所在主機讀不了的 VM，可能在那台主機上，不列出、筆數為下限；已關機且沒有主機的 VM 則是明確的「不在那台主機」。
   - 找到了、但某個狀態、旗標或數字的形式讀不了的主機或 VM：其他欄位照常交付，該欄位顯示 `null` 並列在 `unreadableFields`，結果為 `partial`。
   - 帶 `resolved` 的 `alerts`：只有真正的 `true` 或 `false` 才算數。`resolved` 是其他形式的告警，不算已解決也不算未解決，筆數是下限（跨段也是），並說明有幾筆。沒有帶這個篩選時，這類告警照樣列出，`resolved` 顯示 `null`。
-  - `cluster_summary`：有主機的維護或降級旗標不是 `true`/`false` 時，該叢集的 `inMaintenance` 與 `degraded` 是下限（`complete: false`）。
+  - 維護模式，`cluster_summary` 與 `host_state` 用同一條規則：Prism 的 `host_in_maintenance_mode` 為 `true`，或 `hypervisor_state` 表示進入中／已進入維護，就是在維護；旗標為 `false` 就是不在維護。Prism 對從沒進過維護的主機會把旗標留成 `null`（AOS 6.5 上看到的），所以旗標是 `null` 或沒有、而 AHV hypervisor 是正常狀態（`kAcropolisNormal`）時，也算不在維護。其他情況維護狀態不明（`maintenanceMode: null`）；`degraded` 旗標不是 `true`/`false` 時也是不明。
+  - `cluster_summary`：有主機的維護或降級狀態不明時，該叢集的 `inMaintenance` 與 `degraded` 是下限（`complete: false`）。`host_state`：列出的主機有維護或降級狀態不明的，答案是部分結果。
   - 這些缺口會跟著 cursor 走：某一段列出了欄位讀不出來的主機、VM、告警或叢集摘要，後面各段（包括最後一段）會記得，維持 `partial` 並說明先前有這樣的列，不會以乾淨的 `full` 收尾。
 - 多個叢集平行讀取。失敗的叢集列在 `coverage.targets`；其他叢集照常回答。
 

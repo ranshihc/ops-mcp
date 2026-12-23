@@ -102,24 +102,66 @@ test('cluster_summary: both clusters, hosts by state, VMs by power, Basic auth o
   } finally { await e.close(); }
 });
 
-test('cluster_summary: a host whose maintenance or degraded flag is not true or false makes those counts lower bounds', async () => {
+test('cluster_summary: a host whose maintenance state is not known, or whose degraded flag is not true or false, makes those counts lower bounds', async () => {
   const e = await setup();
   try {
     const row = e.a.hosts[0]!;
     const keep = { ...row };
-    for (const bad of ['true', null, { v: true }, 1]) {
-      row.host_in_maintenance_mode = bad;
+    // a flag that is not true/false/null; or null with a hypervisor state that does not tell (not the AHV normal one)
+    for (const [bad, hv] of [['true', 'kAcropolisNormal'], [{ v: true }, 'kAcropolisNormal'], [1, 'kAcropolisNormal'], [null, null], [null, 'kSomethingElse'], [undefined, undefined]] as const) {
+      row.host_in_maintenance_mode = bad as unknown;
+      row.hypervisor_state = hv as unknown;
       const r = await e.call('cluster_summary', { cluster: 'prod-a' });
       const label = JSON.stringify(bad);
       assert.equal((f(r).hosts as Row).complete, false, label);
       assert.equal(r.status, 'partial', label);
-      assert.ok(r.limitations.some((l) => /maintenance or degraded flag cannot be read/.test(l)), label);
+      assert.ok(r.limitations.some((l) => /maintenance or degraded state Prism does not give/.test(l)), label);
       Object.assign(row, keep);
     }
     row.is_degraded = 'yes';
     assert.equal((f(await e.call('cluster_summary', { cluster: 'prod-a' })).hosts as Row).complete, false);
     Object.assign(row, keep);
     assert.equal((f(await e.call('cluster_summary', { cluster: 'prod-a' })).hosts as Row).complete, true);
+  } finally { await e.close(); }
+});
+
+// one rule for maintenance in every tool (O-3, from AOS 6.5: 21 of 26 hosts with a null flag, all kAcropolisNormal)
+test('maintenance: a null flag with the AHV hypervisor normal is "not in maintenance" in both tools; a hypervisor in maintenance is "in maintenance" whatever the flag', async () => {
+  const e = await setup();
+  try {
+    const [h0, h1] = [e.a.hosts[0]!, e.a.hosts[1]!];
+    const keep = [{ ...h0 }, { ...h1 }];
+    h0.host_in_maintenance_mode = null; h0.hypervisor_state = 'kAcropolisNormal';
+    delete h1.host_in_maintenance_mode; h1.hypervisor_state = 'kAcropolisNormal';
+    let s = await e.call('cluster_summary', { cluster: 'prod-a' });
+    assert.equal(s.status, 'ok');
+    assert.equal((f(s).hosts as Row).complete, true);
+    assert.equal((f(s).hosts as Row).inMaintenance, 0);
+    let h = await e.call('host_state', { cluster: 'prod-a' });
+    assert.equal(h.status, 'ok');
+    assert.equal(h.coverage.source, 'full');
+    assert.deepEqual(h.facts.slice(0, 2).map((x) => x.maintenanceMode), [false, false]);
+    for (const hv of ['kEnteredMaintenanceMode', 'kEnteringMaintenanceMode']) {
+      h0.host_in_maintenance_mode = false; h0.hypervisor_state = hv;
+      s = await e.call('cluster_summary', { cluster: 'prod-a' });
+      assert.equal((f(s).hosts as Row).inMaintenance, 1, hv);
+      assert.equal((f(s).hosts as Row).complete, true, hv);
+      h = await e.call('host_state', { host: String(h0.name) });
+      assert.equal(h.facts[0]!.maintenanceMode, true, hv);
+    }
+    // not known: null with no hypervisor state; host_state says so, as cluster_summary does
+    h0.host_in_maintenance_mode = null; h0.hypervisor_state = null;
+    h = await e.call('host_state', { cluster: 'prod-a' });
+    assert.equal(h.status, 'partial');
+    assert.equal(h.coverage.source, 'partial');
+    assert.equal(h.facts[0]!.maintenanceMode, null);
+    assert.ok(h.limitations.some((l) => /1 host\(s\) listed have a maintenance or degraded state that Prism does not give/.test(l)));
+    h = await e.call('host_state', { host: String(h0.name) });
+    assert.equal(h.status, 'partial');
+    h0.is_degraded = null; h0.host_in_maintenance_mode = false;
+    assert.equal((await e.call('host_state', { cluster: 'prod-a' })).status, 'partial', 'a null degraded flag');
+    Object.assign(h0, keep[0]); Object.assign(h1, keep[1]);
+    assert.equal((await e.call('host_state', { cluster: 'prod-a' })).status, 'ok');
   } finally { await e.close(); }
 });
 
@@ -708,7 +750,7 @@ test('reading in parts: a gap in a part already delivered is still said in the l
     assert.equal((sp[0]!.facts as Row[]).find((x) => x.cluster === 'c1')!.hosts && ((sp[0]!.facts as Row[]).find((x) => x.cluster === 'c1')!.hosts as Row).complete, false);
     assert.equal(sp[1]!.status, 'partial');
     assert.equal(sp[1]!.coverage.source, 'partial');
-    assert.ok(sp[1]!.limitations.some((l) => /1 cluster\(s\) listed in this or an earlier part have hosts whose maintenance or degraded flag cannot be read.*: c1/.test(l)));
+    assert.ok(sp[1]!.limitations.some((l) => /1 cluster\(s\) listed in this or an earlier part have hosts whose maintenance or degraded state Prism does not give.*: c1/.test(l)));
     h0.host_in_maintenance_mode = keepM;
     assert.equal((await allParts(e, 'cluster_summary', {})).at(-1)!.coverage.source, 'full');
 
