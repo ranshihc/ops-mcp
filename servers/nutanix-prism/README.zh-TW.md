@@ -34,6 +34,7 @@
   - 維護模式，`cluster_summary` 與 `host_state` 用同一條規則：Prism 的 `host_in_maintenance_mode` 為 `true`，或 `hypervisor_state` 表示進入中／已進入維護，就是在維護；旗標為 `false` 就是不在維護。Prism 對從沒進過維護的主機會把旗標留成 `null`（AOS 6.5 上看到的），所以旗標是 `null` 或沒有、而 AHV hypervisor 是正常狀態（`kAcropolisNormal`）時，也算不在維護。其他情況維護狀態不明（`maintenanceMode: null`）；`degraded` 旗標不是 `true`/`false` 時也是不明。
   - `cluster_summary`：有主機的維護或降級狀態不明時，該叢集的 `inMaintenance` 與 `degraded` 是下限（`complete: false`）。`host_state`：列出的主機有維護或降級狀態不明的，答案是部分結果。
   - 這些缺口會跟著 cursor 走：某一段列出了欄位讀不出來的主機、VM、告警或叢集摘要，後面各段（包括最後一段）會記得，維持 `partial` 並說明先前有這樣的列，不會以乾淨的 `full` 收尾。
+- 帶 `operation` 的 `recent_tasks`：比對整個工作類型，不分大小寫。Prism 對同一種工作有時加開頭的 `k`、有時不加，同一個叢集裡也會兩種都有（`VmMigrate` 和 `kVmMigrate`），所以用哪一種寫法、大小寫怎麼打，都會找到兩種。`k` 是不是這個前綴，看 Prism 那邊的名稱（`k` 後面接大寫字母，或名稱本身大寫開頭）；全小寫的名稱不會被去掉或加上 `k`。結果裡的工作類型照 Prism 原本的寫法。負載平衡工作的子工作，`kLazanLBStart` 和 `LazanLBStart`（不分大小寫）都會讀。
 - 多個叢集平行讀取。失敗的叢集列在 `coverage.targets`；其他叢集照常回答。
 
 <a id="parts"></a>
