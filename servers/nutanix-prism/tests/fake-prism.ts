@@ -30,6 +30,11 @@ export interface FakePrism {
   edit: (path: string, query: Record<string, string>, body: { entities: Row[]; metadata: Row }) => unknown;
   /** the most VMs one page holds, whatever length asks (Prism may give fewer than asked) */
   pageCap: number | null;
+  /** milliseconds to wait before answering a request (0: at once) */
+  delay: (path: string, query: Record<string, string>) => number;
+  /** requests being answered now, and the most there ever were at one time */
+  inFlight: number;
+  maxInFlight: number;
   close(): Promise<void>;
 }
 
@@ -42,7 +47,7 @@ export function uuid(n: number, prefix = 'a'): string {
 export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: Row[]; alerts?: Row[]; tasks?: Row[] }, opts: { tls?: { key: string; cert: string } } = {}): Promise<FakePrism> {
   const fake: FakePrism = {
     url: '', requests: [], cluster: init.cluster, hosts: init.hosts ?? [], vms: init.vms ?? [], alerts: init.alerts ?? [], tasks: init.tasks ?? [], subtasks: [],
-    fail: () => undefined, edit: (_p, _q, b) => b, pageCap: null, close: async () => {},
+    fail: () => undefined, edit: (_p, _q, b) => b, pageCap: null, delay: () => 0, inFlight: 0, maxInFlight: 0, close: async () => {},
   };
   const handler = async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const u = new URL(req.url ?? '/', 'http://x');
@@ -53,6 +58,10 @@ export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: 
     try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined; } catch { body = 'not json'; }
     const path = u.pathname.startsWith(BASE) ? u.pathname.slice(BASE.length) : u.pathname;
     fake.requests.push({ method: req.method ?? '', path, query, auth: req.headers.authorization, body });
+    fake.maxInFlight = Math.max(fake.maxInFlight, ++fake.inFlight);
+    res.on('close', () => { fake.inFlight--; });
+    const wait = fake.delay(path, query);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     const json = (code: number, b: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)); };
     const f = fake.fail(path, query);
     if (f === 'hang') return;
