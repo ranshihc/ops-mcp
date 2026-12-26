@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { nameOrIp, plainText, timeWindow } from '../../../shared/src/params.ts';
 import {
-  baseResult, errorResult, exactCount, fitPage, noTruncation, type ToolResult, type CoverageSource,
+  baseResult, errorResult, exactCount, fitToBytes, noTruncation, settleStatus, stripControl, type ToolResult, type CoverageSource,
 } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import type { InventoryConfig, ViewConfig } from './config.ts';
@@ -15,10 +15,10 @@ const SCOPE = 'views';
 const HISTORY_ID = 'history';
 
 const scalar = z.union([z.string().max(256), z.number(), z.boolean()]);
-const filterInput = z.object({
+const filterOf = (valueHelp: string) => z.object({
   field: z.string().max(63).describe('a field of the view'),
   op: z.enum(['eq', 'in', 'contains', 'gt', 'gte', 'lt', 'lte']),
-  value: z.union([scalar, z.array(scalar).max(200)]).describe('a single value, or a list for "in"'),
+  value: z.union([scalar, z.array(scalar).max(200)]).describe(valueHelp),
 }).strict();
 const windowInput = z.object({
   last: z.string().max(8).optional().describe('e.g. "24h", "7d"; or give start and end'),
@@ -42,6 +42,16 @@ function one(rows: Row[]): Row {
   return r;
 }
 
+const SYNC_DETAILS = 5;
+/** The reasons a sync coverage is not full: each listed while they are few; when many, how many of each kind, with the
+ *  first few as examples, so the reason stays short however many scopes are involved. */
+function syncSummary(unknown: string[], bad: string[]): string {
+  const all = [...unknown, ...bad];
+  if (all.length <= SYNC_DETAILS) return all.join('; ');
+  const kinds = [unknown.length ? `${unknown.length} cannot be confirmed` : '', bad.length ? `${bad.length} failed or are out of date` : ''].filter(Boolean).join(' and ');
+  return `${all.length} sync scopes are not complete (${kinds}); for example: ${all.slice(0, SYNC_DETAILS).join('; ')}; ${all.length - SYNC_DETAILS} more not listed`;
+}
+
 /** Completeness of the registry itself (not of the real world): from the sync status when configured. */
 export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: number): { source: CoverageSource; reason: string } {
   const s = view.sync;
@@ -53,7 +63,7 @@ export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: numb
   if (!rows.length) return { source: 'unknown', reason: 'no active sync scope is recorded, so completeness cannot be confirmed' };
   const unknown: string[] = [], bad: string[] = [];
   for (const r of rows) {
-    const scope = String(r.scope ?? '');
+    const scope = String(r.scope ?? '').slice(0, 64);
     if (!scope || r.state == null) { unknown.push(`scope ${scope || '(none)'} has no sync record`); continue; }
     if (r.active === false) { unknown.push(`scope ${scope} is no longer synced`); continue; }
     if (String(r.state) !== s.successValue) { bad.push(`scope ${scope}: last sync ended as "${String(r.state).slice(0, 40)}"`); continue; }
@@ -61,8 +71,8 @@ export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: numb
     if (!done) { unknown.push(`scope ${scope} has no complete sync`); continue; }
     if (snapshotMs - Date.parse(done) > s.withinDays * 86_400_000) bad.push(`scope ${scope}: no complete sync for more than ${s.withinDays} days`);
   }
-  if (unknown.length) return { source: 'unknown', reason: [...unknown, ...bad].join('; ') };
-  if (bad.length) return { source: 'partial', reason: bad.join('; ') };
+  if (unknown.length) return { source: 'unknown', reason: syncSummary(unknown, bad) };
+  if (bad.length) return { source: 'partial', reason: syncSummary([], bad) };
   return { source: 'full', reason: `every involved sync scope completed within ${s.withinDays} days; values are as of the last sync, not live` };
 }
 
@@ -86,6 +96,89 @@ async function withSync(run: RunStatement, cfg: InventoryConfig, view: ViewConfi
   return syncCompleteness(view, await run(syncSql(cfg.schema, view, scopes)), snapshotMs);
 }
 
+/** The deployer's sentences for the noted values a result filters on or holds (in its rows or group keys), each once:
+ *  first those of the filter values, then those of the other values held, each part in the order of the configuration;
+ *  then what one row of the view is. An eq / in filter on a string field matches regardless of case, as the SQL does. */
+export function valueNotesFor(view: ViewConfig, objects: unknown[], filters: Filter[], withRowNote: boolean): string[] {
+  const notes = view.valueNotes ?? {};
+  const held = new Map<string, Set<string>>(), asked = new Map<string, Set<string>>();
+  const mark = (to: Map<string, Set<string>>, field: string, v: unknown, lower: boolean) => {
+    if (v === null || v === undefined || typeof v === 'object') return;
+    let set = to.get(field);
+    if (!set) to.set(field, (set = new Set()));
+    set.add(lower ? String(v).toLowerCase() : String(v));
+  };
+  for (const o of objects) {
+    if (!o || typeof o !== 'object') continue;
+    for (const f of Object.keys(notes)) if (Object.hasOwn(o, f)) mark(held, f, (o as Record<string, unknown>)[f], false);
+  }
+  for (const f of filters) {
+    if (!Object.hasOwn(notes, f.field) || (f.op !== 'eq' && f.op !== 'in')) continue;
+    for (const v of Array.isArray(f.value) ? f.value : [f.value]) mark(asked, f.field, v, view.fields[f.field] === 'string');
+  }
+  const isAsked = (field: string, value: string) => asked.get(field)?.has(view.fields[field] === 'string' ? value.toLowerCase() : value) === true;
+  const out: string[] = [];
+  for (const askedPart of [true, false]) {
+    for (const [field, byValue] of Object.entries(notes)) {
+      for (const [value, text] of Object.entries(byValue)) {
+        const a = isAsked(field, value);
+        if (askedPart ? a : !a && held.get(field)?.has(value)) out.push(`${field} "${value}": ${text}`);
+      }
+    }
+  }
+  if (withRowNote && view.rowNote) out.push(view.rowNote);
+  return out;
+}
+
+const bytesOf = (r: ToolResult) => Buffer.byteLength(JSON.stringify(stripControl(r)), 'utf8');
+
+/** Largest i in [lo, hi] for which ok(i) holds, assuming ok is true up to some i and false after; lo when none does. */
+function largestFrom(lo: number, hi: number, ok: (i: number) => boolean): number {
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ok(mid)) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Fit a result whose value notes depend on which rows (or groups, or candidates) it delivers. `build(k, notes)` returns
+ * the whole result when only the first k of `total` items are delivered, carrying `notes`; `notesAt(k)` gives the notes
+ * of exactly those k items and of the filters. The largest k that fits the byte budget is delivered, so a cursor built
+ * for k never skips an item and a note never speaks of an item that was left out. When even the fewest items (one, or
+ * none if `emptyOk`) do not fit with all their notes, notes are left out from the end and the result says how many;
+ * when one item does not fit even without notes, that is a failed result asking for fewer fields.
+ */
+function fitNoted(total: number, maxBytes: number, notesAt: (k: number) => string[],
+  build: (k: number, notes: string[]) => ToolResult, emptyOk: boolean): ToolResult {
+  const make = (k: number, cap: number): ToolResult => {
+    const all = notesAt(k);
+    const shown = all.slice(0, cap);
+    if (shown.length < all.length) shown.push(`${all.length - shown.length} of the ${all.length} value notes were left out by the ${maxBytes}-byte response limit; ask for fewer rows to see them`);
+    return stripControl(build(k, shown)) as ToolResult;
+  };
+  const fits = (r: ToolResult) => bytesOf(r) <= maxBytes;
+  const tooLarge = (r: ToolResult, code: string, message: string) =>
+    errorResult({ requestId: r.requestId, system: r.source.system, ...(r.source.api ? { api: r.source.api } : {}) }, 'failed', code, message);
+  // the whole result carries no cursor or cut note, so it can fit where a shorter cut one does not: try it first
+  const whole = make(total, Number.POSITIVE_INFINITY);
+  if (fits(whole)) return whole;
+  const kMin = total > 0 && !emptyOk ? 1 : 0;
+  let cap = Number.POSITIVE_INFINITY;
+  if (kMin === total || !fits(make(kMin, cap))) {
+    cap = largestFrom(0, notesAt(kMin).length, (c) => fits(make(kMin, c)));
+    const capped = make(total, cap);
+    if (fits(capped)) return capped;
+    if (!fits(make(kMin, cap))) {
+      return kMin === 1
+        ? tooLarge(whole, 'row_too_large', `one record is larger than the ${maxBytes}-byte response limit; ask for fewer fields`)
+        : tooLarge(whole, 'response_too_large', `even the shortest answer is larger than the ${maxBytes}-byte response limit; ask with narrower filters`);
+    }
+  }
+  // the whole result does not fit (checked above): the largest cut one that does
+  return make(largestFrom(kMin, Math.max(kMin, total - 1), (k) => fits(make(k, cap))), cap);
+}
+
 function staleNote(view: ViewConfig, stale: number): string[] {
   return view.freshness && stale > 0 ? [`${stale} matching records were not confirmed within ${view.freshness.staleDays} days`] : [];
 }
@@ -93,6 +186,20 @@ function staleNote(view: ViewConfig, stale: number): string[] {
 export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
   const L = cfg.limits;
   const viewList = Object.entries(cfg.views).map(([id, v]) => `${id} (${v.label}: ${Object.keys(v.fields).filter((f) => !v.hiddenFields.includes(f)).join(', ')})`).join('; ');
+  // count_assets names the views without repeating their fields when every caller that sees count_assets also sees
+  // list_assets (whose description lists them); otherwise it keeps the full list
+  const sees = (c: { tools: string[] }, t: string) => !cfg.common.disabledTools.includes(t) && (c.tools.includes('*') || c.tools.includes(t));
+  const listShown = cfg.common.callers.every((c) => !sees(c, 'count_assets') || sees(c, 'list_assets'));
+  // the values that carry a note, by name only (the sentence comes with a result that holds the value), so a filter can use them
+  const noted = Object.entries(cfg.views).filter(([, v]) => v.valueNotes && Object.keys(v.valueNotes).length)
+    .map(([id, v]) => `${id} ${Object.entries(v.valueNotes!).map(([f, byValue]) => `${f}=${Object.keys(byValue).join('|')}`).join(', ')}`);
+  const filterInput = filterOf('a single value, or a list for "in"'
+    + (noted.length ? `. Special values (the result explains them): ${noted.join('; ')}` : ''));
+  const countViews = listShown ? `${Object.keys(cfg.views).join(', ')} (fields as listed in list_assets)` : viewList;
+  const defaults = Object.entries(cfg.views).filter(([, v]) => v.defaultFields).map(([id, v]) => `${id}: ${v.defaultFields!.join(', ')}`);
+  const fieldsHelp = defaults.length
+    ? `fields to return; when omitted: ${defaults.join('; ')}${defaults.length < Object.keys(cfg.views).length ? '; other views: all visible fields' : ''}. Name any other visible field to get it`
+    : 'fields to return (default: all visible)';
   const relList = Object.entries(cfg.relations).map(([id, r]) => `${id} (${r.label})`).join('; ');
   // the deployer's guide of each view, after the view list (a label is a short name; a guide may be a few sentences)
   const guides = Object.entries(cfg.views).filter(([, v]) => v.guide).map(([id, v]) => ` About ${id}: ${v.guide}`).join('');
@@ -143,7 +250,19 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         }
         const stale = hits.filter((h) => h.stale === true).length;
         if (stale) r.limitations.push(`${stale} candidate records were not confirmed recently`);
-        return r;
+        // the notes speak only of the candidates actually delivered
+        const notesAt = (k: number) => [...new Set(hits.slice(0, k).map((h) => String(h.view)))].flatMap((v) => {
+          const vc = cfg.views[v];
+          return vc ? valueNotesFor(vc, hits.slice(0, k).filter((x) => String(x.view) === v).map((x) => x.values), [], false) : [];
+        });
+        return fitNoted(hits.length, ctx.maxResponseBytes, notesAt, (k, notes) => {
+          const out: ToolResult = { ...r, facts: r.facts.slice(0, k), limitations: [...r.limitations, ...notes] };
+          if (k < hits.length) {
+            out.coverage = { ...r.coverage, truncated: { ...r.coverage.truncated, byBytes: true } };
+            out.limitations.push(`response cut to ${k} of ${hits.length} candidate records by the ${ctx.maxResponseBytes}-byte response limit`);
+          }
+          return settleStatus(out);
+        }, true);
       },
     },
     {
@@ -155,7 +274,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),
-        fields: z.array(z.string().max(63)).max(50).optional().describe('fields to return (default: all visible)'),
+        fields: z.array(z.string().max(63)).max(50).optional().describe(fieldsHelp),
         order_by: z.object({ field: z.string().max(63), direction: z.enum(['asc', 'desc']) }).strict().optional(),
         limit: z.number().int().min(1).max(1000).optional().describe(`rows per page, default ${L.defaultRows}, at most ${L.maxRows}`),
         cursor: z.string().max(1024).optional(),
@@ -165,8 +284,9 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         const requested = (args.limit as number | undefined) ?? L.defaultRows;
         const limit = Math.min(requested, L.maxRows);
         const offset = args.cursor !== undefined ? ctx.cursors.decode(args.cursor, ctx.caller.name, 'list_assets', args) : 0;
+        const filters = filtersOf(args.filters, L.maxFilters);
         const st = listSql({
-          schema: cfg.schema, viewId, view, filters: filtersOf(args.filters, L.maxFilters), select: (args.fields as string[] | undefined) ?? [],
+          schema: cfg.schema, viewId, view, filters, select: (args.fields as string[] | undefined) ?? view.defaultFields ?? [],
           ...(args.order_by ? { orderBy: args.order_by as { field: string; direction: 'asc' | 'desc' } } : {}),
           limit, offset, maxIn: L.maxIn,
         });
@@ -182,16 +302,30 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         r.count = exactCount(total, 'records', `records of view ${viewId} matching the filters`);
         r.coverage = { source: completeness.source, reason: completeness.reason, truncated: { ...noTruncation(), byRows: requested > L.maxRows && offset + rows.length < total } };
         if (requested > L.maxRows) r.limitations.push(`page size capped at ${L.maxRows}`);
-        r.limitations.push(...staleNote(view, num(row.stale)));
-        // the cursor continues after the last row actually delivered (rows may be held back by the byte budget)
-        return fitPage(r, ctx.maxResponseBytes, (kept) => (offset + kept < total ? ctx.cursors.encode(ctx.caller.name, 'list_assets', args, offset + kept) : null));
+        r.limitations.push(...staleNote(view, num(row.stale)), ...(view.rowNote ? [view.rowNote] : []));
+        // the cursor continues after the last row actually delivered (rows may be held back by the byte budget), and the
+        // notes are those of the delivered rows and of the filters
+        return fitNoted(rows.length, ctx.maxResponseBytes, (k) => valueNotesFor(view, rows.slice(0, k), filters, false), (k, notes) => {
+          const out: ToolResult = {
+            ...r, facts: rows.slice(0, k), limitations: [...r.limitations, ...notes],
+            nextCursor: offset + k < total ? ctx.cursors.encode(ctx.caller.name, 'list_assets', args, offset + k) : null,
+          };
+          if (k < rows.length) {
+            out.coverage = { ...r.coverage, truncated: { ...r.coverage.truncated, byBytes: true } };
+            out.limitations.push(`this page holds ${k} of the ${rows.length} rows asked for because of the ${ctx.maxResponseBytes}-byte response limit; nextCursor continues with the next row`);
+          }
+          return settleStatus(out);
+        }, false);
       },
     },
     {
       ...common,
       name: 'count_assets',
       title: 'Count assets of an inventory view',
-      description: `Count records of one inventory view, optionally grouped by up to 2 fields. Views: ${viewList}.${guides}`,
+      description: 'Count records of one inventory view, optionally grouped by up to 2 fields. It returns counts: the total, or the '
+        + `count of each group with the group's values; only the ${L.maxGroups} largest groups are listed. `
+        + (listShown ? 'To list records (names, IPs, a table), use list_assets. ' : '')
+        + `Views: ${countViews}.${guides}`,
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),
@@ -200,7 +334,8 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       async handler(args, ctx) {
         const [viewId, view] = viewFor(cfg, ctx, args.view);
         const groupBy = (args.group_by as string[] | undefined) ?? [];
-        const st = countSql({ schema: cfg.schema, view, filters: filtersOf(args.filters, L.maxFilters), groupBy, maxGroups: L.maxGroups, maxIn: L.maxIn });
+        const filters = filtersOf(args.filters, L.maxFilters);
+        const st = countSql({ schema: cfg.schema, view, filters, groupBy, maxGroups: L.maxGroups, maxIn: L.maxIn });
         const { row, completeness } = await tx(ctx, async (run) => {
           const row = one(await run(st));
           const snap = Date.parse(iso(row.snapshot) ?? '') || Date.now();
@@ -214,8 +349,16 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         r.count = exactCount(num(row.total), 'records', `records of view ${viewId} matching the filters`);
         r.coverage = { source: completeness.source, reason: completeness.reason, truncated: { ...noTruncation(), byRows: groupTotal > groups.length } };
         if (groupTotal > groups.length) r.limitations.push(`only the ${groups.length} largest of ${groupTotal} groups are listed; the total count is exact`);
-        r.limitations.push(...staleNote(view, num(row.stale)));
-        return r;
+        r.limitations.push(...staleNote(view, num(row.stale)), ...(view.rowNote ? [view.rowNote] : []));
+        // groups that do not fit the byte budget are left out (the total stays exact); notes follow the groups delivered
+        return fitNoted(groups.length, ctx.maxResponseBytes, (k) => valueNotesFor(view, groups.slice(0, k).map((g) => g.key), filters, false), (k, notes) => {
+          const out: ToolResult = { ...r, facts: r.facts.slice(0, k), limitations: [...r.limitations, ...notes] };
+          if (k < groups.length) {
+            out.coverage = { ...r.coverage, truncated: { ...r.coverage.truncated, byBytes: true } };
+            out.limitations.push(`only ${k} of the ${groups.length} listed groups fit the ${ctx.maxResponseBytes}-byte response limit; the total count is exact`);
+          }
+          return settleStatus(out);
+        }, true);
       },
     },
   ];

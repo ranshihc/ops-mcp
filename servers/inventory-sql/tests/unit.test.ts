@@ -1,11 +1,12 @@
 // Unit tests without a database: SQL text never contains caller values; validation and result mapping.
 import { test } from 'node:test';
+import { z } from 'zod';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { listSql, countSql, resolveSql, historySql } from '../src/sql.ts';
 import { inventoryConfigSchema } from '../src/config.ts';
-import { inventoryTools, syncCompleteness } from '../src/tools.ts';
+import { inventoryTools, syncCompleteness, valueNotesFor } from '../src/tools.ts';
 import type { Db, Row } from '../src/db.ts';
 import { mapDbError } from '../src/db.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
@@ -81,8 +82,124 @@ test('config: a view guide is checked and shown in the list and count descriptio
   for (const n of others) assert.ok(!byName[n]!.includes('About a:'), n);
   // without any guide the descriptions are as before
   const plain = Object.fromEntries(inventoryTools(inventoryConfigSchema.parse({ ...base, views: { b: view() } }), fakeDb(() => [])).map((t) => [t.name, t.description]));
-  assert.ok(plain.count_assets!.endsWith('Views: b (v: id).'));
+  // every caller that sees count_assets also sees list_assets: count names the views and points to list for the fields
+  assert.ok(plain.count_assets!.endsWith('Views: b (fields as listed in list_assets).'));
+  // count returns group keys (which may be names or IPs) with counts, not only numbers; for the records it points to list
+  assert.ok(plain.count_assets!.includes("It returns counts: the total, or the count of each group with the group's values; only the 50 largest groups are listed."));
+  assert.ok(plain.count_assets!.includes('To list records (names, IPs, a table), use list_assets.'));
+  assert.ok(!plain.count_assets!.includes('never names'));
+  assert.ok(plain.list_assets!.includes('Views: b (v: id).'));
   assert.ok(plain.list_assets!.endsWith('use next_cursor (nextCursor) to page.'));
+});
+
+test('count_assets keeps the full view list when a caller sees count_assets but not list_assets', () => {
+  const view = { object: 'v', label: 'v', key: 'id', fields: { id: 'string', name: 'string' } };
+  const desc = (common: typeof cfg.common) => inventoryTools(inventoryConfigSchema.parse({ common, database: cfg.database, views: { b: view } }), fakeDb(() => []))
+    .find((t) => t.name === 'count_assets')!.description;
+  const full = 'Views: b (v: id, name).';
+  assert.ok(desc({ ...cfg.common, disabledTools: ['list_assets'] }).endsWith(full));
+  // a caller that cannot use list_assets is not pointed to it
+  assert.ok(!desc({ ...cfg.common, disabledTools: ['list_assets'] }).includes('list_assets'));
+  assert.ok(desc({ ...cfg.common, callers: [...cfg.common.callers, { ...cfg.common.callers[0]!, name: 'c', tools: ['count_assets'] }] }).endsWith(full));
+  // a caller that sees neither does not matter; one that sees both by name gets the short form
+  assert.ok(desc({ ...cfg.common, callers: [cfg.common.callers[0]!, { ...cfg.common.callers[0]!, name: 'c', tools: ['count_assets', 'list_assets'] }] }).endsWith('(fields as listed in list_assets).'));
+  assert.ok(desc({ ...cfg.common, callers: [cfg.common.callers[0]!, { ...cfg.common.callers[0]!, name: 'c', tools: ['resolve_asset'] }] }).endsWith('(fields as listed in list_assets).'));
+});
+
+test('config: defaultFields and valueNotes must name visible fields; rowNote and note lengths are checked', () => {
+  const base = { common: cfg.common, database: cfg.database };
+  const view = (extra: object) => ({ views: { v: { object: 'v', label: 'v', key: 'id', fields: { id: 'string', s: 'string', h: 'string' }, hiddenFields: ['h'], ...extra } } });
+  const ok = (extra: object) => inventoryConfigSchema.safeParse({ ...base, ...view(extra) }).success;
+  assert.equal(ok({ defaultFields: ['id', 's'] }), true);
+  assert.equal(ok({ defaultFields: ['h'] }), false);        // hidden
+  assert.equal(ok({ defaultFields: ['nope'] }), false);     // undeclared
+  assert.equal(ok({ defaultFields: [] }), false);
+  assert.equal(ok({ valueNotes: { s: { gone: 'a record marked gone' } } }), true);
+  assert.equal(ok({ valueNotes: { h: { x: 'y' } } }), false);
+  assert.equal(ok({ valueNotes: { nope: { x: 'y' } } }), false);
+  assert.equal(ok({ valueNotes: { s: { x: 'y'.repeat(301) } } }), false);
+  assert.equal(ok({ valueNotes: { s: { x: '  ' } } }), false);
+  assert.equal(ok({ valueNotes: { s: {} } }), false);      // a field with no value would print "s="
+  assert.equal(ok({ rowNote: 'one row per host and source' }), true);
+  assert.equal(ok({ rowNote: 'r'.repeat(201) }), false);
+});
+
+test('valueNotes: each noted value once, from rows, group keys and eq/in filters; filter values first, each part in configuration order', () => {
+  const view = inventoryConfigSchema.parse({ common: cfg.common, database: cfg.database, views: { v: {
+    object: 'v', label: 'v', key: 'id', fields: { id: 'string', st: 'string', why: 'string' },
+    valueNotes: { st: { missing_last_scan: 'not seen by the last scan', active: 'seen' }, why: { template: 'a template' } },
+    rowNote: 'one row per host and source',
+  } } }).views.v!;
+  const rows = [{ id: 1, st: 'active' }, { id: 2, st: 'missing_last_scan' }, { id: 3, st: 'missing_last_scan', why: null }, { id: 4, st: 'other' }];
+  assert.deepEqual(valueNotesFor(view, rows, [], true), ['st "missing_last_scan": not seen by the last scan', 'st "active": seen', 'one row per host and source']);
+  assert.deepEqual(valueNotesFor(view, [], [], false), []);
+  assert.deepEqual(valueNotesFor(view, [], [], true), ['one row per host and source']);
+  // a filter on the value says what was asked for even when no row came back; contains/gt are not values
+  assert.deepEqual(valueNotesFor(view, [], [{ field: 'why', op: 'in', value: ['template', 'x'] }, { field: 'st', op: 'contains', value: 'active' }], false), ['why "template": a template']);
+  assert.deepEqual(valueNotesFor(view, [{ st: 'active' }], [{ field: 'st', op: 'eq', value: 'active' }], false), ['st "active": seen']);
+  // group keys of count are objects of the grouped fields; a field not in the key adds nothing
+  assert.deepEqual(valueNotesFor(view, [{ why: 'template' }, { why: null }], [], false), ['why "template": a template']);
+  // the values asked for come first (they stay when notes must be left out), then the other values held
+  assert.deepEqual(valueNotesFor(view, rows, [{ field: 'st', op: 'eq', value: 'Active' }], true), ['st "active": seen', 'st "missing_last_scan": not seen by the last scan', 'one row per host and source']);
+  // a view without notes adds nothing
+  assert.deepEqual(valueNotesFor(cfg.views.hosts!, rows, [], true), []);
+});
+
+test('list, count and resolve with defaultFields and valueNotes over a fake database', async () => {
+  const rt = makeRuntime(cfg.common);
+  const all = toCaller(cfg.common.callers[0]!);
+  const snapshot = '2026-01-10T00:00:00Z';
+  const nc = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: undefined,
+    defaultFields: ['vm_name', 'ip'], valueNotes: { power_state: { off: 'last synced as off' } }, rowNote: 'one row per VM record' } } });
+  const sqls: string[] = [];
+  const db = fakeDb((text, values) => {
+    sqls.push(text);
+    if (text.includes('group_total')) return [{ snapshot, total: 3, stale: 0, scopes: [], groups: [{ key: { power_state: 'off' }, count: 2 }, { key: { power_state: 'on' }, count: 1 }], group_total: 2 }];
+    if (text.includes('AS assets')) return [{ snapshot, total: 1, assets: 1, rows: [{ view: 'vms', key: 'vm-1', asset: 'k:vms:vm-1', values: { vm_name: 'a', power_state: 'off' }, stale: false }] }];
+    const off = Number(values[values.length - 1]);
+    return [{ snapshot, total: 3, stale: 0, scopes: [], rows: [{ vm_name: 'v' + off, ip: null }].concat(off ? [] : [{ vm_name: 'v1', ip: null }]) }];
+  });
+  const tools = Object.fromEntries(inventoryTools(nc, db).map((t) => [t.name, t]));
+  assert.ok(String((tools.list_assets!.inputSchema.fields as { description?: string }).description).includes('when omitted: vms: vm_name, ip; other views: all visible fields'));
+  // the noted values are named (not explained) where a filter value is written, in list and count alike
+  const valueHelp = (t: string) => JSON.stringify(z.toJSONSchema(tools[t]!.inputSchema.filters as z.ZodType));
+  for (const t of ['list_assets', 'count_assets']) {
+    assert.ok(valueHelp(t).includes('a single value, or a list for \\"in\\". Special values (the result explains them): vms power_state=off'), t);
+    assert.ok(!valueHelp(t).includes('last synced as off') && !tools[t]!.description.includes('power_state=off'), t);
+  }
+  // without notes the value help is as before
+  const plainFilter = JSON.stringify(z.toJSONSchema(inventoryTools(cfg, db).find((t) => t.name === 'list_assets')!.inputSchema.filters as z.ZodType));
+  assert.ok(plainFilter.includes('a single value, or a list for \\"in\\"') && !plainFilter.includes('Special values'));
+
+  const l1 = await runTool(tools.list_assets!, { view: 'vms', limit: 2 }, all, nc.common, rt);
+  assertSchema(l1);
+  const sel = sqls.at(-1)!;
+  assert.ok(sel.includes("'vm_name'") && sel.includes("'ip'") && !sel.includes("'power_state'") && !sel.includes("'cluster'"), 'only the default fields are selected');
+  assert.deepEqual(l1.limitations.filter((x) => x.includes('one row per')), ['one row per VM record']);
+  assert.ok(l1.nextCursor);
+  // the cursor of a defaulted request continues it with the same fields
+  const l2 = await runTool(tools.list_assets!, { view: 'vms', limit: 2, cursor: l1.nextCursor }, all, nc.common, rt);
+  assert.equal(l2.status, 'ok'); assert.deepEqual(l2.facts, [{ vm_name: 'v2', ip: null }]);
+  assert.ok(sqls.at(-1)!.includes("'vm_name'") && !sqls.at(-1)!.includes("'power_state'"));
+  // named fields win over the defaults
+  await runTool(tools.list_assets!, { view: 'vms', fields: ['power_state'] }, all, nc.common, rt);
+  assert.ok(sqls.at(-1)!.includes("'power_state'") && !sqls.at(-1)!.includes("'vm_name'"));
+  // a view without defaultFields still returns every visible field
+  await runTool(tools.list_assets!, { view: 'hosts' }, all, nc.common, rt);
+  for (const f of ['host_id', 'hostname', 'mgmt_ip', 'platform', 'last_seen']) assert.ok(sqls.at(-1)!.includes(`'${f}'`), f);
+  // a filter on a noted value carries its note
+  const lf = await runTool(tools.list_assets!, { view: 'vms', filters: [{ field: 'power_state', op: 'eq', value: 'off' }] }, all, nc.common, rt);
+  assert.ok(lf.limitations.includes('power_state "off": last synced as off'));
+
+  const c = await runTool(tools.count_assets!, { view: 'vms', group_by: ['power_state'] }, all, nc.common, rt);
+  assertSchema(c);
+  // the row note is kept whole, before the value notes (which may be left out when the budget is short)
+  assert.deepEqual(c.limitations.filter((x) => x.startsWith('power_state') || x.startsWith('one row')), ['one row per VM record', 'power_state "off": last synced as off']);
+
+  const rz = await runTool(tools.resolve_asset!, { name_or_ip: 'a' }, all, nc.common, rt);
+  assertSchema(rz);
+  assert.ok(rz.limitations.includes('power_state "off": last synced as off'));
+  assert.ok(!rz.limitations.includes('one row per VM record'));
 });
 
 test('sync completeness: full, partial, unknown', () => {
@@ -161,6 +278,132 @@ test('tools over a fake database: not_found, ambiguous, scope denial, cursor pag
 
   const tooLong = await runTool(none.location_history!, { vm: 'web-01', window: { last: '900d' } }, all, cfg.common, rt);
   assert.equal(tooLong.status, 'invalid_param'); assert.equal(tooLong.reason?.code, 'window_too_long');
+});
+
+test('notes follow the rows and groups actually delivered under the byte budget; filter values match regardless of case', async () => {
+  const small = { ...cfg.common, maxResponseBytes: 4096 };
+  const rt = makeRuntime(small);
+  const all = toCaller(small.callers[0]!);
+  const N = 20;
+  const st = (i: number) => 's' + String(i).padStart(2, '0');
+  const noteOf = (i: number) => `${st(i)} `.padEnd(300, 'x');
+  const nc = inventoryConfigSchema.parse({ common: small, database: cfg.database, views: { vms: {
+    object: 'v', label: 'v', key: 'vm_name', fields: { vm_name: 'string', host_status: 'string', other: 'string' },
+    defaultFields: ['vm_name', 'host_status'], rowNote: 'one row per VM record',
+    valueNotes: { host_status: Object.fromEntries(Array.from({ length: N }, (_, i) => [st(i), noteOf(i)])) },
+  } } });
+  const snapshot = '2026-01-10T00:00:00Z';
+  let empty = false;
+  const db = fakeDb((text, values) => {
+    if (text.includes('sync_status')) return [];
+    if (text.includes('group_total')) {
+      return [{ snapshot, total: empty ? 1 : N, stale: 0, scopes: [], group_total: empty ? 0 : N,
+        groups: empty ? [] : Array.from({ length: N }, (_, i) => ({ key: { host_status: st(i) }, count: 1 })) }];
+    }
+    const limit = Number(values[values.length - 2]), offset = Number(values[values.length - 1]);
+    const rows = empty ? [] : Array.from({ length: Math.max(0, Math.min(limit, N - offset)) }, (_, i) => ({ vm_name: 'v' + (offset + i), host_status: st(offset + i) }));
+    return [{ snapshot, total: empty ? 0 : N, stale: 0, scopes: [], rows }];
+  });
+  const tools = Object.fromEntries(inventoryTools(nc, db).map((t) => [t.name, t]));
+  const notesIn = (r: { limitations: string[] }) => r.limitations.filter((x) => x.startsWith('host_status "')).map((x) => x.slice(13, 16));
+  const size = (r: unknown) => Buffer.byteLength(JSON.stringify(r));
+
+  // every page fits, every row comes once, and each page explains only the values of its own rows
+  for (const limit of [undefined, 1, 20]) {
+    const seen: string[] = [];
+    let cursor: string | null = null, pages = 0;
+    do {
+      const r = await runTool(tools.list_assets!, { view: 'vms', ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) }, all, small, rt);
+      assertSchema(r);
+      assert.notEqual(r.status, 'failed', `limit ${limit}`);
+      assert.ok(size(r) <= 4096, `limit ${limit}: ${size(r)} bytes`);
+      assert.deepEqual(notesIn(r), r.facts.map((x) => String(x.host_status)));
+      assert.ok(r.limitations.includes('one row per VM record'));
+      seen.push(...r.facts.map((x) => String(x.vm_name)));
+      cursor = r.nextCursor;
+      pages++;
+    } while (cursor && pages < 50);
+    assert.deepEqual(seen, Array.from({ length: N }, (_, i) => 'v' + i), `limit ${limit}`);
+  }
+
+  // groups that do not fit are left out; the total stays exact and the notes are those of the groups shown
+  const c = await runTool(tools.count_assets!, { view: 'vms', group_by: ['host_status'] }, all, small, rt);
+  assertSchema(c);
+  assert.equal(c.status, 'partial'); assert.ok(c.coverage.truncated.byBytes);
+  assert.ok(c.facts.length > 0 && c.facts.length < N); assert.equal(c.count.value, N);
+  assert.ok(size(c) <= 4096, `${size(c)} bytes`);
+  assert.deepEqual(notesIn(c), c.facts.map((x) => String((x.group as Record<string, unknown>).host_status)));
+
+  // notes that come from the filters alone are too many for the budget: some are left out, the result says so and fits
+  const allValues = Array.from({ length: N }, (_, i) => st(i));
+  const fl = await runTool(tools.list_assets!, { view: 'vms', filters: [{ field: 'host_status', op: 'in', value: allValues }] }, all, small, rt);
+  assertSchema(fl);
+  assert.ok(fl.facts.length >= 1 && size(fl) <= 4096, `${size(fl)} bytes`);
+  assert.ok(fl.limitations.some((x) => /^\d+ of the 20 value notes were left out by the 4096-byte response limit/.test(x)));
+  empty = true;
+  const fc = await runTool(tools.count_assets!, { view: 'vms', filters: [{ field: 'host_status', op: 'in', value: allValues }] }, all, small, rt);
+  assertSchema(fc);
+  assert.equal(fc.count.value, 1); assert.ok(size(fc) <= 4096);
+  assert.ok(fc.limitations.some((x) => x.includes('value notes were left out')));
+
+  // a string filter matches regardless of case, so its note does too: once, whether or not a row or group shows the value
+  const q = [{ field: 'host_status', op: 'in', value: ['S03', 's03', 'S03'] }];
+  for (const [tool, args] of [['list_assets', { view: 'vms', filters: q }], ['count_assets', { view: 'vms', filters: q }],
+    ['list_assets', { view: 'vms', filters: [{ field: 'host_status', op: 'eq', value: 'S03' }] }],
+    ['count_assets', { view: 'vms', filters: [{ field: 'host_status', op: 'eq', value: 'S03' }] }]] as const) {
+    const r = await runTool(tools[tool]!, args, all, small, rt);
+    assert.deepEqual(notesIn(r), ['s03'], tool);
+  }
+  // contains is not a value: it adds a note only for values the result shows
+  const rc = await runTool(tools.count_assets!, { view: 'vms', filters: [{ field: 'host_status', op: 'contains', value: 's03' }] }, all, small, rt);
+  assert.deepEqual(notesIn(rc), []);
+});
+
+test('byte budget edge cases: a whole result that fits is sent whole; many failed sync scopes are summarised', async () => {
+  const small = { ...cfg.common, maxResponseBytes: 4096 };
+  const rt = makeRuntime(small);
+  const all = toCaller(small.callers[0]!);
+  const snapshot = '2026-01-10T00:00:00Z';
+  const size = (r: unknown) => Buffer.byteLength(JSON.stringify(r));
+  // two rows whose whole page fits, while the first row with a cursor and a cut note would not
+  const two = fakeDb((text) => text.includes('sync_status') ? [{ scope: 'site-a', state: 'success', completed_at: snapshot, active: true }]
+    : [{ snapshot, total: 2, stale: 0, scopes: ['site-a'], rows: [{ vm_id: 'v01', vm_name: 'n'.repeat(3300) }, { vm_id: 'v02', vm_name: null }] }]);
+  const list2 = Object.fromEntries(inventoryTools({ ...cfg, common: small }, two).map((t) => [t.name, t])).list_assets!;
+  const w = await runTool(list2, { view: 'vms', fields: ['vm_id', 'vm_name'] }, all, small, rt);
+  assertSchema(w);
+  assert.equal(w.status, 'ok'); assert.equal(w.facts.length, 2); assert.equal(w.nextCursor, null); assert.ok(size(w) <= 4096, `${size(w)}`);
+
+  // 240 VMs in 240 sources: 120 failed syncs, 120 sources with no sync record
+  const N = 240;
+  const syncRows = Array.from({ length: N }, (_, i) => i < 120
+    ? { scope: `src${i + 1}`, state: 'failed', completed_at: null, active: true }
+    : { scope: `src${i + 1}`, state: null, completed_at: null, active: null });
+  const scopes = syncRows.map((x) => x.scope);
+  const many = fakeDb((text, values) => {
+    if (text.includes('sync_status')) return syncRows;
+    if (text.includes('group_total')) return [{ snapshot, total: N, stale: 0, scopes, groups: [], group_total: 0 }];
+    const limit = Number(values[values.length - 2]), offset = Number(values[values.length - 1]);
+    const rows = Array.from({ length: Math.max(0, Math.min(limit, N - offset)) }, (_, i) => ({ vm_id: `vm${offset + i}` }));
+    return [{ snapshot, total: N, stale: 0, scopes, rows }];
+  });
+  const tm = Object.fromEntries(inventoryTools({ ...cfg, common: small }, many).map((t) => [t.name, t]));
+  const c = await runTool(tm.count_assets!, { view: 'vms' }, all, small, rt);
+  assertSchema(c);
+  assert.ok(size(c) <= 4096, `${size(c)} bytes`);
+  assert.equal(c.count.value, N); assert.equal(c.coverage.source, 'unknown');   // unknown coverage, as before
+  assert.match(c.coverage.reason!, /^240 sync scopes are not complete \(120 cannot be confirmed and 120 failed or are out of date\); for example: .*; 235 more not listed$/);
+  const seen = new Set<string>();
+  let cursor: string | null = null, pages = 0;
+  do {
+    const r = await runTool(tm.list_assets!, { view: 'vms', fields: ['vm_id'], limit: 200, ...(cursor ? { cursor } : {}) }, all, small, rt);
+    assertSchema(r);
+    assert.notEqual(r.status, 'failed'); assert.ok(size(r) <= 4096, `${size(r)} bytes`);
+    for (const f of r.facts) seen.add(String(f.vm_id));
+    cursor = r.nextCursor; pages++;
+  } while (cursor && pages < 100);
+  assert.equal(seen.size, N);
+  // a few reasons are still listed one by one
+  assert.equal(syncCompleteness(vms, syncRows.slice(0, 2), Date.parse(snapshot)).reason, 'scope src1: last sync ended as "failed"; scope src2: last sync ended as "failed"');
 });
 
 test('paging under the byte budget: every row is delivered once, in order', async () => {

@@ -42,6 +42,14 @@ See `config.example.json`. Main blocks: `database` (connection, `passwordFile`, 
 
 A view's `label` (at most 80 characters) names it in the tool descriptions; its optional `guide` (at most 600 characters) tells the model how to query it, for example the values of a field and the filter a usual question needs, and is added to the descriptions of `list_assets` and `count_assets`. Every caller sees the same descriptions, whatever views it may read. `guide` needs v0.1.0-rc.3 or later: v0.1.0-rc.2 refuses to start with it, so remove `guide` from every view before you run or go back to rc.2. See [model guidance](../../docs/en/model-guidance.md#view-guide).
 
+Three more optional view settings keep results short and their values clear (v0.1.0-rc.13 or later; earlier versions refuse to start with them, so remove them before you go back):
+
+- `defaultFields`: the fields `list_assets` returns when the caller names none (default: every visible field). Any other visible field can still be asked for by name; the `fields` parameter's description lists the defaults.
+- `valueNotes`: `{field: {value: sentence}}`, what a value means (at most 300 characters each). A result whose rows or group keys hold the value, or whose `eq`/`in` filter names it, carries the sentence once in `limitations` (list, count and resolve). An `eq`/`in` filter on a string field matches regardless of case, and so does its note. The sentences speak only of the rows, groups or candidates actually delivered; when the response limit is short, fewer rows are delivered (paging continues from the next row), and if even one row does not fit with all its sentences, the last sentences are left out and the result says how many. The filter `value` help of `list_assets` and `count_assets` names the noted values (without the sentences), so a filter can use them.
+- `rowNote`: what one row of the view is (at most 200 characters), for example "one row per host and source; the number of rows is not the number of distinct hosts". List and count results carry it once.
+
+`count_assets` returns the total, or the values of the grouped fields with each group's count (only the largest groups). It names the views and refers to `list_assets` for their fields and for the records themselves, unless some caller may call `count_assets` but not `list_assets` (or `list_assets` is disabled); then it lists the fields itself and does not mention `list_assets`.
+
 <a id="permissions"></a>
 ## Permissions
 
