@@ -106,6 +106,24 @@ test('inventory-sql against PostgreSQL', { skip }, async (t) => {
     const grouped = await call(ro, 'count_assets', { view: 'vms', group_by: ['cluster', 'power_state'] });
     assert.equal(grouped.count.value, 66);
     assert.deepEqual(grouped.facts[0], { group: { cluster: 'cl-c', power_state: 'on' }, count: 60 });
+    // defaultFields: a request without fields returns only them, paging keeps them, named fields still win;
+    // valueNotes and rowNote come once each (rc.13)
+    const nc = { ...cfgRo, views: { ...cfgRo.views, vms: { ...cfgRo.views.vms!, defaultFields: ['vm_name', 'power_state'],
+      valueNotes: { power_state: { on: 'last synced as on' } }, rowNote: 'one row per VM record' } } };
+    const nt = Object.fromEntries(inventoryTools(nc, pgDb(nc)).map((x) => [x.name, x]));
+    const d1 = await call(nt, 'list_assets', { view: 'vms', limit: 5 });
+    assert.equal(d1.count.value, 66);
+    for (const f of d1.facts) assert.deepEqual(Object.keys(f).sort(), ['power_state', 'vm_name']);
+    assert.equal(d1.limitations.filter((l) => l === 'power_state "on": last synced as on').length, 1);
+    assert.equal(d1.limitations.filter((l) => l === 'one row per VM record').length, 1);
+    let dseen = d1.facts.length, dcur = d1.nextCursor;
+    while (dcur) { const p = await call(nt, 'list_assets', { view: 'vms', limit: 5, cursor: dcur }); for (const f of p.facts) assert.deepEqual(Object.keys(f).sort(), ['power_state', 'vm_name']); dseen += p.facts.length; dcur = p.nextCursor; }
+    assert.equal(dseen, 66);
+    const named = await call(nt, 'list_assets', { view: 'vms', limit: 2, fields: ['ip', 'cluster'] });
+    for (const f of named.facts) assert.deepEqual(Object.keys(f).sort(), ['cluster', 'ip']);
+    const dg = await call(nt, 'count_assets', { view: 'vms', group_by: ['power_state'] });
+    assert.equal(dg.count.value, 66);
+    assert.ok(dg.limitations.includes('power_state "on": last synced as on') && dg.limitations.includes('one row per VM record'));
     const hosts = await call(ro, 'count_assets', { view: 'hosts' });
     assert.equal(hosts.count.value, 4); assert.equal(hosts.status, 'ok');
   });

@@ -45,6 +45,15 @@ export const viewSchema = z.object({
   /** how to query the view, written for the model: the values a field holds, the filter that a usual question needs.
    *  Shown in the descriptions of list_assets and count_assets, so the model reads it before it calls them */
   guide: z.string().trim().min(1).max(600).optional(),
+  /** fields list_assets returns when the caller names none (default: every visible field); any visible field can
+   *  still be asked for by name */
+  defaultFields: z.array(ident).min(1).max(50).optional(),
+  /** what a value of a field means, written for the model: {field: {value: one sentence}}. A result that holds the
+   *  value (a listed row, a counted group) or filters on it carries the sentence once, as a limitation */
+  valueNotes: z.record(ident, z.record(z.string().min(1).max(64), z.string().trim().min(1).max(300))
+    .refine((o) => Object.keys(o).length > 0, 'at least one value')).optional(),
+  /** what one row of the view is (e.g. "one row per host and source"), carried once by list and count results */
+  rowNote: z.string().trim().min(1).max(200).optional(),
   sync: syncSchema.optional(),
 }).strict();
 
@@ -119,6 +128,9 @@ export const inventoryConfigSchema = z.object({
     const has = (f: string) => Object.hasOwn(v.fields, f) || v.hiddenFields.includes(f);
     for (const f of [v.key, ...v.nameFields, ...v.ipFields, ...(v.identityField ? [v.identityField] : [])]) if (!has(f)) ctx.addIssue({ code: 'custom', path: ['views', id], message: `field ${f} is not declared` });
     for (const f of v.ipFields) if (v.fields[f] !== 'ip') ctx.addIssue({ code: 'custom', path: ['views', id, 'ipFields'], message: `${f} must be of type ip` });
+    const visible = (f: string) => Object.hasOwn(v.fields, f) && !v.hiddenFields.includes(f);
+    for (const f of v.defaultFields ?? []) if (!visible(f)) ctx.addIssue({ code: 'custom', path: ['views', id, 'defaultFields'], message: `${f} is not a visible field` });
+    for (const f of Object.keys(v.valueNotes ?? {})) if (!visible(f)) ctx.addIssue({ code: 'custom', path: ['views', id, 'valueNotes'], message: `${f} is not a visible field` });
     if (v.freshness && v.fields[v.freshness.field] !== 'date') ctx.addIssue({ code: 'custom', path: ['views', id, 'freshness'], message: 'freshness field must be a declared date field' });
     if (Object.hasOwn(c.relations, id) || id === 'history') ctx.addIssue({ code: 'custom', path: ['views', id], message: 'view ids, relation ids and "history" must be distinct' });
   }

@@ -42,6 +42,14 @@
 
 view 的 `label`（最多 80 字元）是它在 tool 說明裡的名稱；選用的 `guide`（最多 600 字元）告訴模型怎麼查這個 view，例如欄位的值、一般問題需要的篩選，會加在 `list_assets` 與 `count_assets` 的說明裡。每個呼叫端看到的說明都一樣，不論它能讀哪些 view。`guide` 需要 v0.1.0-rc.3 以上：v0.1.0-rc.2 遇到它會拒絕啟動，執行或回退到 rc.2 前要從每個 view 移除 `guide`。見[給模型的建議](../../docs/zh-TW/model-guidance.md#view-guide)。
 
+另外三個選用的 view 設定讓結果短一點、值的意思清楚（需要 v0.1.0-rc.13 以上；之前的版本遇到會拒絕啟動，回退前要移除）：
+
+- `defaultFields`：呼叫端沒指定欄位時，`list_assets` 回的欄位（預設是全部看得到的欄位）。其他看得到的欄位照樣可以指名要；`fields` 參數的說明會列出預設欄位。
+- `valueNotes`：`{field: {value: sentence}}`，也就是「欄位 → 值 → 一句說明」，寫出值的意思（每句最多 300 字元）。結果的列或分組鍵有這個值，或 `eq`／`in` 篩選用到它時，`limitations` 會加一次這句（list、count、resolve 都會）。字串欄位的 `eq`／`in` 篩選不分大小寫，說明也一樣。說明只講實際送出的列、分組或候選紀錄；回應大小上限不夠時就少送幾列（翻頁從下一列接著），連一列加上全部說明都放不下時，從最後面省略說明，並在結果寫出省略了幾句。`list_assets` 和 `count_assets` 篩選條件 `value` 的參數說明會列出有說明的值（只列值，不含說明），讓篩選用得到。
+- `rowNote`：一列代表什麼（最多 200 字元），例如「one row per host and source; the number of rows is not the number of distinct hosts」。list 和 count 的結果會加一次。
+
+`count_assets` 回傳總數，或分組欄位的值和每組的筆數（只列最大的幾組）。它只列 view 名稱，欄位和紀錄本身請看 `list_assets`；但如果有呼叫端能呼叫 `count_assets` 卻不能呼叫 `list_assets`（或 `list_assets` 被停用），它會自己列出欄位，也不提 `list_assets`。
+
 <a id="permissions"></a>
 ## 權限
 
