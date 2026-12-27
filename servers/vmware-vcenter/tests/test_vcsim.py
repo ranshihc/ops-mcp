@@ -117,6 +117,15 @@ def test_tools_answer_from_the_simulator(env: Env) -> None:
     s = env.call('cluster_summary', {})
     assert [c['name'] for c in s['facts']] == ['DC0_C0', 'DC0_C1'] and s['status'] == 'ok'
     assert env.call('datastore_usage', {})['facts'][0]['capacityBytes'] > 0
+    # rc.14: one datastore also names the hosts that mount it and the VMs on it; a restricted caller sees its clusters only
+    one = env.call('datastore_usage', {'datastore': 'LocalDS_0'})
+    assert one['status'] == 'ok', one
+    d = one['facts'][0]
+    assert 'DC0_C0_H0' in d['hosts'] and {'DC0_C0_RP0_VM0', 'DC0_C1_RP0_VM0'} <= {v['name'] for v in d['vms']}
+    assert d['vmsListed'] == len(d['vms'])
+    c1 = env.call('datastore_usage', {'datastore': 'LocalDS_0'}, 'c1')['facts'][0]
+    assert {v['name'] for v in c1['vms']} and all(v['name'].startswith('DC0_C1_') for v in c1['vms'])
+    assert all(h.startswith('DC0_C1_') for h in c1['hosts'])
     assert env.call('resolve_vm', {'vm': 'DC0_C0_RP0_VM0'}, 'c1')['status'] == 'not_found'
     assert env.call('resolve_vm', {'vm': 'DC0_C1_RP0_VM0'}, 'c1')['status'] == 'ok'
 
@@ -228,7 +237,7 @@ def test_every_tool_through_an_all_powerful_account_changes_nothing(env: Env, ch
     time.sleep(0.2)
     for tool, args in (('resolve_vm', {'vm': 'DC0_C0_RP0_VM0'}), ('vm_state', {'vm': 'DC0_C0_RP0_VM0'}),
                        ('vm_location', {'vm': 'DC0_C0_RP0_VM0'}), ('host_state', {'host': 'DC0_C0_H0'}),
-                       ('cluster_summary', {}), ('datastore_usage', {}),
+                       ('cluster_summary', {}), ('datastore_usage', {}), ('datastore_usage', {'datastore': 'LocalDS_0'}),
                        ('recent_vm_moves', {'window': changes['window']}), ('recent_tasks', {'window': changes['before_destroy']})):
         assert env.call(tool, args)['status'] in ('ok', 'partial'), tool
     assert inventory() == before

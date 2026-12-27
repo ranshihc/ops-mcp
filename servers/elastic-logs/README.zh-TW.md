@@ -14,7 +14,7 @@
 
 | `host_events` | 這些主機（或所有主機）記錄了多少錯誤與警告，依等級、依主機、依訊息來源，附最新範例；也回報這些主機到底有沒有送出任何紀錄（需要 `events`） | `hosts`、`levels`、`window`、`source` |
 | `vmotion_events` | 哪些虛擬機器被 vMotion 搬移，從哪裡到哪裡、誰發起、結果如何（需要 `events.esxi.vmotion`） | `window`、`vm`、`host` |
-| `account_events` | 一個帳號的鎖定（以及造成鎖定的電腦）、登入失敗（依原因與來源）、密碼變更與重設、停用與啟用（以及誰做的）（需要 `accountEvents`） | `account`、`window`、`kinds` |
+| `account_events` | 一個帳號的鎖定（以及造成鎖定的電腦）、登入失敗（依原因與來源）、密碼變更與重設、停用與啟用（以及誰做的）；不給 `account` 時列出所有帳號的鎖定與登入失敗，事件多的排前面（需要 `accountEvents`） | `account`、`window`、`kinds` |
 
 `account` 是登入名稱：`jdoe`、`DOMAIN\jdoe` 或 `jdoe@example.local`。`window` 是 `{ "last": "24h" }` 或 `{ "start": ..., "end": ... }`（ISO 8601，要有時區），最長 `maxWindowDays`。登入類 tool 的 `source` 是 `windows`、`linux` 或 `both`（預設），`host_events` 的是 `windows`、`linux`、`esxi` 或 `all`（預設）。`hosts` 是最多 20 個主機名稱或 IPv4 位址的清單；不給就是所有主機。`levels` 是 `error`、`warning` 或兩者。`kinds` 是 `lockout`、`failed_logon`、`password_change`、`password_reset`、`disabled`、`enabled` 的任意組合。
 
@@ -70,6 +70,7 @@
 - 各種事件的次數會和搜尋到的紀錄數對帳：對不上時，來源的分類不可信，回答是來源失敗（`source_shape`），不給任何次數。每一種事件要有自己的事件代碼（兩種共用一個代碼的設定會被拒絕）。
 - 第二個問題說明這段時間哪些主機送出過任何 Security 紀錄。`domainControllers` 裡沒有送出紀錄的網域控制站會點名：它記錄的事件不在回答裡。只有主機清單沒被截斷、不是近似值、且涵蓋所有紀錄時才這樣判斷；否則不點名任何控制站，並說明。
 - 帳號事件記在網域控制站與相關電腦的 Security 日誌；事件只有在記錄它的主機送出日誌時才看得到。
+- 不給 `account` 時只能問 `lockout` 與 `failed_logon`（預設兩種都問；其他種類回 `invalid_param` / `invalid_enum`）。每一種的次數涵蓋所有帳號、是精確值；帳號依事件裡的名稱分組（任何網域、不分大小寫），列出事件最多的 `listShown` 個，每個帳號附鎖定次數、登入失敗次數、最後一次事件、記錄事件的主機，鎖定另附被寫成原因的電腦。不列範例：原因與來源請帶帳號再問。向來源最多讀 500 個名稱，先不分大小寫合併再排序；名稱多於讀到的時，排序只在讀到的名稱之間（`orderAmongRead`，並用限制說明）。事件裡沒有帳號名稱的筆數照樣算進各種次數，另以 `unattributedEvents` 列出；有這種事件、清單被截斷、或主機／電腦清單被截斷時，結果是 partial。最後一次事件時間取所有命中事件的最大值。
 
 <a id="scope"></a>
 ## 呼叫端範圍

@@ -89,14 +89,36 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
       inputSchema: {
         target: z.string().max(256).describe('target name as listed by target_list'),
         metric: z.string().max(41),
-        layer: z.string().max(41).optional().describe('needed when the metric exists for several layers'),
+        layer: z.string().max(41).optional().describe('optional; leave out and the server picks the layer that has this target'),
         window: windowInput,
       },
       async handler(args, ctx) {
-        const p = pick(cfg, args.metric, args.layer);
+        // rc.14: a metric of several layers without a layer: the layer is the one that knows this target in the window
+        const metric = oneOf(args.metric, Object.keys(cfg.metrics), 'metric');
+        const layers = Object.keys(cfg.metrics[metric]!.formulas);
+        const auto = args.layer === undefined && layers.length > 1;
+        if (!auto) pick(cfg, args.metric, args.layer);
         const target = plainText(args.target, 'target', 256);
         if (!ctx.caller.allowsScope(SCOPE, target)) throw new ToolError('denied', 'scope_not_granted', 'this caller may not read this target');
         const { w, g } = windowGrid(cfg, args.window);
+        let layerArg: unknown = args.layer;
+        let chosenNote: string | null = null;
+        if (auto) {
+          const knows = await Promise.all(layers.map(async (layer) => {
+            const label = cfg.layers[layer]!.label;
+            const k = await client.instant(`count(max_over_time(${sub(presence(layer, [...scopeMatchers(ctx, label), ieq(label, target)]), g)}))`, at(g), ctx.signal);
+            return k.length > 0 && value(k[0]!) > 0 ? layer : null;
+          }));
+          const known = knows.filter((x): x is string => x !== null);
+          if (!known.length) {
+            return errorResult(init(ctx, 'query'), 'not_found', 'unknown_target', `no layer of metric ${metric} (${layers.join(', ')}) has target "${target}" in the window (or it is outside this caller's scope)`,
+              { time: windowTime(w, g, null, null), coverage: { source: 'full', reason: 'searched the whole window in every layer of the metric', truncated: noTruncation() } });
+          }
+          if (known.length > 1) throw new ToolError('invalid_param', 'layer_required', `target "${target}" is known to several layers of metric ${metric}; give layer: ${known.join(', ')}`);
+          layerArg = known[0];
+          chosenNote = `layer ${known[0]} was used because it is the only layer of metric ${metric} that knows target "${target}" in the window`;
+        }
+        const p = pick(cfg, args.metric, layerArg);
         const matchers = [...scopeMatchers(ctx, p.label), ieq(p.label, target)];
         const series = await client.range(finite(fill(p.formula, matchers.join(','))), g.g0 / 1000, g.gL / 1000, g.stepMs / 1000, ctx.signal);
         const time = windowTime(w, g, null, null);
@@ -133,6 +155,7 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
         r.coverage = valid < g.n
           ? { source: 'partial', reason: `data at ${valid} of ${g.n} evaluation steps; statistics use only those`, truncated: noTruncation() }
           : { source: 'full', reason: `data at every one of ${g.n} evaluation steps`, truncated: noTruncation() };
+        if (chosenNote) r.limitations.push(chosenNote);
         r.limitations.push(stepNote(g));
         if (stats.some((x) => x.st.last === null)) r.limitations.push('no value at the last step; "last" is null rather than an older value');
         if (series.length > 1) r.limitations.push(`the formula returns ${series.length} series for this target; each is listed with its labels`);

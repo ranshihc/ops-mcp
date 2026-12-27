@@ -12,6 +12,7 @@
 | `account_status` | 一個使用者帳號是否啟用、鎖定、密碼是否過期、最後登入時間、密碼設定與到期時間；向網域的每一台控制站詢問 | `account`、`domain` |
 | `account_search` | 登入名稱、使用者主體名稱（UPN）、顯示名稱或一般名稱以給定文字開頭的使用者帳號 | `query`、`domain`、`limit` |
 | `group_members` | 群組的直接使用者成員，以及直接巢狀在內的群組 | `group`、`domain`、`limit` |
+| `locked_accounts` | 現在被鎖住的使用者帳號（依計算出的鎖定旗標），最近鎖定的排前面，以 PDC emulator 為準 | `domain`、`limit` |
 | `domain_controllers` | 每台設定的控制站：有沒有回應、主機名稱、時鐘與本服務的差距、是否擁有 PDC emulator 角色 | `domain` |
 
 <a id="read-only"></a>
@@ -28,7 +29,7 @@
 
 - `account_status` 向網域**每一台**設定的控制站詢問，因為鎖定與登入的值是各控制站各自保存的。回答在 `controllers[]` 列出每台控制站自己的值。
 - `enabled` 來自 `userAccountControl`（第 2 位元）。`locked` 與 `passwordExpired` 只來自計算屬性 `msDS-User-Account-Control-Computed`；單看 `lockoutTime` 不能判斷（鎖定時窗過了以後它還會留著）。目錄沒有回傳的值是 `unknown`，絕不當成 `no`。
-- 控制站對某個狀態看法不同時，值是 `differs`、`controllersAgree` 是 `false`，並用限制說明；不取平均也不挑一個。鎖定以擁有 PDC emulator 角色的控制站為準（`domain_controllers` 會指出是哪一台）。
+- 控制站對某個狀態看法不同時，值是 `differs`、`controllersAgree` 是 `false`，並用限制說明；不取平均也不挑一個。鎖定以擁有 PDC emulator 角色的控制站為準（`domain_controllers` 會指出是哪一台）。`locked_accounts` 讀 `lockoutTime` 有值的帳號（固定的過濾條件 `lockoutTime>=1`，用分頁控制一頁一頁讀到控制站的最後一頁，每個可讀的 OU 最多 2000 個；不送筆數上限，所以控制站若以「超過筆數上限」提早結束，會當成這台沒回應，不會把前段當成全部；超過 2000 個時數量是下限），列出計算旗標說現在鎖著的；用 PDC emulator 的回答，那台沒回應時改列其他控制站回報的（附 `lockedOn`），數量是下限。
 - `lastLogon` 由各控制站各自保存：顯示有回應的控制站中最新的一個，有控制站沒回應時是下限。`lastLogonTimestamp` 複寫最多延遲約 14 天，不能證明最近有登入。
 - 每台控制站都找不到是 `not_found`，數量是精確的 0，訊息並說明找不到不等於帳號從未存在。有控制站沒回應時找不到是 `partial`，下限為 0。只在部分控制站找到時照實說明。
 - 電腦與聯絡人在這裡不算帳號：只讀 class 為 user 的人員物件。

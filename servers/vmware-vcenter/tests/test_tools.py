@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import re
 from datetime import UTC, datetime
 from typing import Any
 
+import fake_source
 import pytest
 from fake_source import FakeSource, ev
 from helpers import TOKEN_ALL, assert_schema, sha256_hex, temp_dir
@@ -229,6 +231,88 @@ def test_datastore_usage_fullest_first_with_paging_that_never_skips(env: Env) ->
     assert env.call('datastore_usage', {'datastore': 'zz'})['status'] == 'not_found'
     lim = env.call('datastore_usage', {}, 'prod-a-team')
     assert [d['name'] for d in lim['facts']] == ['ds-a']
+
+
+def test_one_datastore_also_names_its_hosts_and_vms_rc14(env: Env) -> None:
+    r = env.call('datastore_usage', {'datastore': 'DS-A'})
+    assert r['status'] == 'ok' and r['count']['value'] == 1
+    a = r['facts'][0]
+    assert a['hosts'] == ['esx-01.example.local', 'esx-02.example.local']
+    # every VM with files on datastore-1, templates and the VM placed on no host included, by name
+    assert [v['name'] for v in a['vms']] == ['app', 'db (old)', 'orphan', 'tpl-linux', 'web-01', 'web-02']
+    assert a['vmsListed'] == 6 and a['vmCount'] == 4
+    assert a['vms'][1] == {'name': 'db (old)', 'powerState': 'poweredOff', 'template': False, 'host': 'esx-02.example.local'}
+    assert a['vms'][2]['host'] is None and a['vms'][3]['template'] is True
+    assert any('vmsListed counts them' in x for x in r['limitations'])
+    assert_schema(r)
+    # a list call stays as it was: no hosts / vms on any row
+    assert all('vms' not in d and 'hosts' not in d for d in env.call('datastore_usage', {})['facts'])
+
+
+def test_one_datastore_for_a_restricted_caller_names_only_its_clusters_rc14(env: Env) -> None:
+    r = env.call('datastore_usage', {'datastore': 'ds-a'}, 'prod-a-team')
+    a = r['facts'][0]
+    assert a['hosts'] == ['esx-01.example.local', 'esx-02.example.local']
+    assert [v['name'] for v in a['vms']] == ['app', 'db (old)', 'tpl-linux', 'web-01']
+    assert any("only those in the caller's clusters" in x for x in r['limitations'])
+    assert not any('vmsListed counts them' in x for x in r['limitations'])
+    # a datastore outside the caller's clusters stays not_found
+    assert env.call('datastore_usage', {'datastore': 'ds-b'}, 'prod-a-team')['status'] == 'not_found'
+
+
+def test_one_datastore_names_at_most_the_cap_and_says_so_rc14(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools_mod, 'DATASTORE_VMS_SHOWN', 2)
+    r = env.call('datastore_usage', {'datastore': 'ds-a'})
+    a = r['facts'][0]
+    assert [v['name'] for v in a['vms']] == ['app', 'db (old)'] and a['vmsListed'] == 6
+    assert any('6 VMs use this datastore; the first 2 by name are listed' in x for x in r['limitations'])
+
+
+def test_one_datastore_with_read_errors_of_its_vms_or_hosts_is_partial_codex_p1_04(env: Env) -> None:
+    # web-01 did not return its datastores: its datastoreIds are empty, so it is not matched to ds-a
+    next(v for v in env.src.snap.vms if v['id'] == 'vm-101')['datastoreIds'] = []
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-101', 'property': 'datastore', 'fault': 'NoPermission'}]
+    r = env.call('datastore_usage', {'datastore': 'ds-a'})
+    a = r['facts'][0]
+    assert 'web-01' not in [v['name'] for v in a['vms']] and a['vmsListed'] == 5
+    assert (r['status'], r['coverage']['source']) == ('partial', 'partial')
+    assert any('1 VM(s) did not return which datastores they use' in x for x in r['limitations'])
+    # a matched VM with another property missing: partial too
+    env.src.snap.vms = copy.deepcopy(fake_source.VMS)
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-102', 'property': 'guest.net', 'fault': 'NoPermission'}]
+    r = env.call('datastore_usage', {'datastore': 'ds-a'})
+    assert (r['status'], r['coverage']['source'], r['facts'][0]['vmsListed']) == ('partial', 'partial', 6)
+    # a mounting host whose name was not returned: listed by id, and the result says a property is missing
+    for h in env.src.snap.hosts:
+        if h['id'] == 'host-2':
+            h['name'] = None
+    env.src.snap.errors = [{'kind': 'host', 'id': 'host-2', 'property': 'name', 'fault': 'NoPermission'}]
+    r = env.call('datastore_usage', {'datastore': 'ds-a'})
+    assert 'host-2' in r['facts'][0]['hosts']
+    assert (r['status'], r['coverage']['source']) == ('partial', 'partial')
+    env.src.snap.hosts = copy.deepcopy(fake_source.HOSTS)
+    # an error of a VM outside the caller's clusters stays out of a restricted answer, its id and name included
+    env.src.snap.vms = copy.deepcopy(fake_source.VMS)
+    next(v for v in env.src.snap.vms if v['id'] == 'vm-107')['datastoreIds'] = []
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-107', 'property': 'datastore', 'fault': 'NoPermission'}]
+    lim = env.call('datastore_usage', {'datastore': 'ds-a'}, 'prod-a-team')
+    assert (lim['status'], lim['coverage']['source']) == ('ok', 'full')
+    assert 'vm-107' not in json.dumps(lim) and 'web-02' not in json.dumps(lim)
+    # no errors: the normal answer; a list call reads no VMs and the VM error does not touch it
+    env.src.snap.errors = []
+    env.src.snap.vms = copy.deepcopy(fake_source.VMS)
+    assert env.call('datastore_usage', {'datastore': 'ds-a'})['status'] == 'ok'
+    for v in env.src.snap.vms:
+        if 'datastore-2' in v['datastoreIds']:
+            v['datastoreIds'] = ['datastore-1']
+    empty = env.call('datastore_usage', {'datastore': 'ds-b'})
+    assert (empty['status'], empty['facts'][0]['vms'], empty['facts'][0]['vmsListed']) == ('ok', [], 0)
+    env.src.snap.vms = copy.deepcopy(fake_source.VMS)
+    env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-101', 'property': 'datastore', 'fault': 'NoPermission'}]
+    env.src.calls.clear()
+    lst = env.call('datastore_usage', {})
+    assert all(k == ('snapshot', frozenset({'datastores'})) for k in env.src.calls if k[0] == 'snapshot')
+    assert lst['status'] == 'ok'
 
 
 def test_a_cursor_is_bound_to_its_caller_and_arguments(env: Env) -> None:

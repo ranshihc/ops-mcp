@@ -46,6 +46,11 @@ test('filters: unknown field, wrong type, bad operator, too many values', () => 
   assert.equal(code(() => countSql({ schema: 'inv', view: vms, filters: [], groupBy: ['secret_note'], maxGroups: 5, maxIn: 3 })), 'unknown_field');
   const def = listSql({ schema: 'inv', viewId: 'vms', view: vms, filters: [], select: [], limit: 5, offset: 0, maxIn: 3 });
   assert.ok(!def.text.includes("'secret_note'"));
+  // rc.14: a key that is not unique still gives a stable order: the visible fields break ties, hidden fields never order
+  const over = /ORDER BY ([^)]*)\) AS n/.exec(def.text)?.[1] ?? '';
+  assert.ok(over.startsWith(`v.${vms.key}, `), over);
+  assert.ok(!over.includes('secret_note'), over);
+  for (const f of Object.keys(vms.fields).filter((x) => !vms.hiddenFields.includes(x) && x !== vms.key)) assert.ok(over.includes(`v.${f} NULLS LAST`), f);
 });
 
 test('config: identifiers must be plain SQL identifiers; view ids must be distinct from relations', () => {

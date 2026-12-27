@@ -17,6 +17,13 @@ export interface AccountEventAsk {
   window: { start: string; end: string };
 }
 
+/** rc.14: the kinds that can be asked without an account (answered by account: who was locked out, who failed to sign in) */
+export const BY_ACCOUNT_KINDS = ['lockout', 'failed_logon'] as const satisfies readonly AccountKind[];
+export interface AccountsAsk {
+  kinds: AccountKind[];
+  window: { start: string; end: string };
+}
+
 /** why a logon failed, by the status code Windows records (the sub status when there is one) */
 const STATUS_LABEL: Record<string, string> = {
   '0xc000006a': 'wrong password',
@@ -111,7 +118,7 @@ export function accountMainBody(A: AccountEventsConfig, ask: AccountEventAsk, se
 }
 
 /** which hosts sent any Security record in the window */
-export function accountObserveBody(A: AccountEventsConfig, ask: AccountEventAsk, searchTimeoutMs: number): Query {
+export function accountObserveBody(A: AccountEventsConfig, ask: { window: { start: string; end: string } }, searchTimeoutMs: number): Query {
   return {
     size: 0, track_total_hits: true, timeout: `${Math.max(1, Math.round(searchTimeoutMs / 1000))}s`,
     query: { bool: { filter: [range(A.timeField, ask.window), term(A.channelField, A.channel)] } },
@@ -120,6 +127,141 @@ export function accountObserveBody(A: AccountEventsConfig, ask: AccountEventAsk,
 }
 
 const shortName = (h: string): string => h.trim().toLowerCase().split('.')[0] as string;
+
+/** a controller that sends no Security record hides the events it recorded: the coverage fact and its notes */
+function securityCoverage(pages: { observe: EsPage | null }, dcs: readonly string[]): { fact: Fact; notes: string[]; complete: boolean } {
+  const cov = hostCoverage(pages.observe, 'records');
+  const seen = new Set((cov.rows ?? []).map((r) => shortName(String(r.host))));
+  const silent = cov.complete ? dcs.filter((d) => !seen.has(d.toLowerCase())) : [];
+  const notes: string[] = [];
+  if (silent.length) notes.push(`${silent.join(', ')} sent no Security records in the window: events recorded only there are not in the answer`);
+  if (!cov.complete) notes.push(`which hosts sent Security records is not fully known (${cov.reason}): a domain controller that sends no log would hide its events, and none is named as silent`);
+  return { fact: { kind: 'security_coverage', status: cov.status, complete: cov.complete, ...(cov.reason ? { reason: cov.reason } : {}), ...(cov.rows ? { hostsSendingRecords: cov.rows.length } : {}), ...(cov.complete ? { domainControllersWithoutRecords: silent } : {}) }, notes, complete: cov.complete };
+}
+
+// ------------------------------------------------------------ rc.14: lockouts and failed logons of every account
+
+/** raw account names read by the question without an account: the names are merged case aside only after they are read, so the
+ *  order is proven only when every name was read (no name left in the source's "other" count) */
+export const ACCOUNT_READ = 500;
+
+/** the main question without an account: exact counts per kind, the events that name no account, the latest event of all, and the
+ *  accounts with the most events (names merged, case aside, afterwards) */
+export function accountsMainBody(A: AccountEventsConfig, ask: AccountsAsk, accountTerms: number, searchTimeoutMs: number): Query {
+  const code = (k: AccountKind): string => A.events[k];
+  const filter: Query[] = [range(A.timeField, ask.window), term(A.channelField, A.channel), { terms: { [A.eventField]: ask.kinds.map(code) } }];
+  const perKind = (k: AccountKind): Record<string, unknown> => ({
+    filter: term(A.eventField, code(k)),
+    aggs: { last: { max: { field: A.timeField } }, ...(k === 'lockout' ? { callers: { terms: { field: A.domainField, size: A.groupTerms } } } : {}) },
+  });
+  return {
+    size: 0, track_total_hits: true, timeout: `${Math.max(1, Math.round(searchTimeoutMs / 1000))}s`, query: { bool: { filter } },
+    aggs: {
+      ...Object.fromEntries(ask.kinds.map((k) => [`n_${k}`, { filter: term(A.eventField, code(k)) }])),
+      last_all: { max: { field: A.timeField } },
+      no_account: { missing: { field: A.accountField } },
+      accounts: {
+        terms: { field: A.accountField, size: accountTerms },
+        aggs: { last: { max: { field: A.timeField } }, hosts: { terms: { field: A.hostField, size: A.groupTerms } }, ...Object.fromEntries(ask.kinds.map((k) => [`k_${k}`, perKind(k)])) },
+      },
+    },
+  };
+}
+
+const lastOf = (a: any): string | null => a?.value_as_string ?? (Number.isFinite(a?.value) ? new Date(a.value).toISOString() : null);
+const later = (x: string | null, y: string | null): string | null => (x === null ? y : y === null ? x : (Date.parse(y) > Date.parse(x) ? y : x));
+const addTo = (m: Map<string, number>, k: string, n: number): void => { m.set(k, (m.get(k) ?? 0) + n); };
+const listOf = (m: Map<string, number>, key: string) => [...m.entries()].sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).map(([v, count]) => ({ [key]: v, count }));
+
+export function assembleAccountsEvents(A: AccountEventsConfig, ask: AccountsAsk, dcs: readonly string[], listShown: number, pages: { main: EsPage; observe: EsPage | null }): EventPart {
+  const main = pages.main;
+  if (!main.ok) return failedEventPart('windows', pageError(main));
+  const ag = main.aggregations ?? {};
+  const bad = (): EventPart => failedEventPart('windows', { code: 'source_shape', message: 'the Elasticsearch answer lacks a count or a list of the aggregation' });
+  if (!listOk(ag.accounts) || !counted(ag.no_account) || ask.kinds.some((k) => !counted(ag[`n_${k}`]))) return bad();
+  const perKind = Object.fromEntries(ask.kinds.map((k) => [k, ag[`n_${k}`].doc_count as number])) as Record<AccountKind, number>;
+  const total = ask.kinds.reduce((n, k) => n + perKind[k], 0);
+  // each record has one event id: the kinds must add up to the records of the search
+  if (main.total !== null && main.total !== total) return failedEventPart('windows', { code: 'source_shape', message: `the kinds hold ${total} events and the search found ${main.total} records: the classification does not add up (check the event ids of the configuration)` });
+  let approx = errBound(ag.accounts) > 0;
+  // every record names one account or none: the read names, the names not read and the records without a name add up to the
+  // records found, or the grouping does not cover them all (several names in one record, or an inconsistent answer)
+  const unattributed = ag.no_account.doc_count as number;
+  const inBuckets = (buckets(ag.accounts) as any[]).reduce((n, b) => n + (b.doc_count as number), 0);
+  const grouped = inBuckets + others(ag.accounts) + unattributed;
+  const groupingOff = grouped !== total;
+  if (groupingOff) approx = true;
+  type Row = { name: string; events: number; kinds: Map<AccountKind, number>; last: string | null; lastLockout: string | null; hosts: Map<string, number>; callers: Map<string, number>; hostsCut: boolean; callersCut: boolean };
+  const rows = new Map<string, Row>();
+  for (const b of buckets(ag.accounts) as any[]) {
+    const name = bucketKey(b);
+    // the same account is written in more than one case (JDoe, jdoe): one row
+    const key = name.toLowerCase();
+    const r: Row = rows.get(key) ?? { name, events: 0, kinds: new Map(), last: null, lastLockout: null, hosts: new Map(), callers: new Map(), hostsCut: false, callersCut: false };
+    if (!listOk(b.hosts)) return bad();
+    r.events += b.doc_count as number;
+    r.last = later(r.last, lastOf(b.last));
+    for (const h of buckets(b.hosts)) addTo(r.hosts, bucketKey(h), h.doc_count as number);
+    if (others(b.hosts) > 0) r.hostsCut = true;
+    if (errBound(b.hosts) > 0) approx = true;
+    for (const k of ask.kinds) {
+      const a = b[`k_${k}`];
+      if (!counted(a)) return bad();
+      if (a.doc_count) r.kinds.set(k, (r.kinds.get(k) ?? 0) + (a.doc_count as number));
+      if (k === 'lockout') {
+        if (!listOk(a.callers)) return bad();
+        r.lastLockout = a.doc_count ? later(r.lastLockout, lastOf(a.last)) : r.lastLockout;
+        for (const c of buckets(a.callers)) addTo(r.callers, bucketKey(c), c.doc_count as number);
+        if (others(a.callers) > 0) r.callersCut = true;
+        if (errBound(a.callers) > 0) approx = true;
+      }
+    }
+    rows.set(key, r);
+  }
+  const sorted = [...rows.values()].sort((x, y) => y.events - x.events || (x.name.toLowerCase() < y.name.toLowerCase() ? -1 : 1));
+  const shown = sorted.slice(0, listShown);
+  // the source list stops at its size: more names exist than were read, and an account whose names were merged case aside may
+  // hold more events than the read part shows, so the order is only among the names read
+  const sourceCut = others(ag.accounts) > 0;
+  const subCut = shown.some((r) => r.hostsCut || r.callersCut);
+  const cut = sourceCut || sorted.length > shown.length || unattributed > 0 || subCut;
+  const limitations: string[] = [];
+  const facts: Fact[] = [{
+    kind: 'account_events_by_account', kinds: ask.kinds, events: total,
+    ...(ask.kinds.includes('lockout') ? { lockouts: perKind.lockout } : {}), ...(ask.kinds.includes('failed_logon') ? { failedLogons: perKind.failed_logon } : {}),
+    accountsListed: shown.length, accountsCut: sourceCut || sorted.length > shown.length, unattributedEvents: unattributed,
+    ...(sourceCut ? { orderAmongRead: true } : {}),
+  }];
+  const cov = securityCoverage(pages, dcs);
+  facts.push(cov.fact);
+  for (const r of shown) {
+    facts.push({
+      kind: 'account_event_account', account: r.name, events: r.events,
+      ...(ask.kinds.includes('lockout') ? { lockouts: r.kinds.get('lockout') ?? 0, lastLockoutAt: r.lastLockout, callerComputers: listOf(r.callers, 'value') } : {}),
+      ...(ask.kinds.includes('failed_logon') ? { failedLogons: r.kinds.get('failed_logon') ?? 0 } : {}),
+      lastAt: r.last, recordedOn: listOf(r.hosts, 'host'),
+    });
+  }
+  limitations.push(...cov.notes);
+  limitations.push(sourceCut ? 'accounts are grouped by the name in the event, in any domain, case aside; ordered by events among the names read' : 'accounts are grouped by the name in the event, in any domain, case aside; most events first');
+  if (unattributed > 0) limitations.push(`${unattributed} of the ${total} events name no account: they are in the counts per kind but under no account in the list`);
+  if (groupingOff) limitations.push(`the accounts found cover ${grouped} records and the search found ${total}: the list may miss events`);
+  if (ask.kinds.includes('failed_logon')) limitations.push('a failed logon names the account typed at sign-in, which may not exist; ask account_events with that account for the reasons and origins');
+  if (ask.kinds.includes('lockout')) limitations.push('callerComputers is the computer each lockout names as its cause (where a domain would be)');
+  if (sourceCut) limitations.push(`more account names have events than the ${ACCOUNT_READ} read; ${shown.length} accounts are listed, ordered among the names read only: an account with fewer events per name, or written in another case among the names not read, can hold more events. The counts per kind cover every event`);
+  else if (cut) limitations.push(`${sorted.length} accounts have events; the ${shown.length} with the most are listed (listShown). The counts per kind cover every account`);
+  if (subCut) limitations.push(`recordedOn and callerComputers hold at most ${A.groupTerms} entries each: for some accounts not every host or computer is listed`);
+  if (approx) limitations.push('the lists of accounts, hosts and computers are approximations of the source aggregation; their order may be inexact. The counts per kind are still the whole counts of the source');
+  limitations.push('Account events are recorded by the domain controllers (and the computer involved) in their Security log: an event is only here when the host that recorded it sends its log');
+  const complete = !cut && !approx && cov.complete;
+  return {
+    source: 'windows', status: 'ok', error: null, facts, complete, limitations,
+    count: { value: total, precision: 'exact' },
+    truncated: { byRows: cut, byTime: false },
+    // the latest of every event found, not only of the accounts listed
+    lastAt: total > 0 ? lastOf(ag.last_all) : null,
+  };
+}
 
 export function assembleAccountEvents(A: AccountEventsConfig, ask: AccountEventAsk, dcs: readonly string[], pages: { main: EsPage; observe: EsPage | null }): EventPart {
   const main = pages.main;
@@ -222,12 +364,9 @@ export function assembleAccountEvents(A: AccountEventsConfig, ask: AccountEventA
     events: total, confirmedEvents: confirmed, sameNameEvents: sameName, kinds: ask.kinds, recordedOn: hostRows, recordedOnCut: hostsCut, recordedOnApproximate: hostsApprox,
   }, ...kindFacts];
   // which hosts sent any Security record: a controller that sends none hides the events it recorded
-  const cov = hostCoverage(pages.observe, 'records');
-  const seen = new Set((cov.rows ?? []).map((r) => shortName(String(r.host))));
-  const silent = cov.complete ? dcs.filter((d) => !seen.has(d.toLowerCase())) : [];
-  facts.push({ kind: 'security_coverage', status: cov.status, complete: cov.complete, ...(cov.reason ? { reason: cov.reason } : {}), ...(cov.rows ? { hostsSendingRecords: cov.rows.length } : {}), ...(cov.complete ? { domainControllersWithoutRecords: silent } : {}) });
-  if (silent.length) limitations.push(`${silent.join(', ')} sent no Security records in the window: events recorded only there are not in the answer`);
-  if (!cov.complete) limitations.push(`which hosts sent Security records is not fully known (${cov.reason}): a domain controller that sends no log would hide its events, and none is named as silent`);
+  const cov = securityCoverage(pages, dcs);
+  facts.push(cov.fact);
+  limitations.push(...cov.notes);
   facts.push(...shown);
   if (upn) limitations.push(`The suffix of ${identity} is not a Windows domain name, so no event can be confirmed as that identity: ${total} events of the account named ${ask.account.name} in any domain are listed as same-name events and not counted (the count is a lower bound)`);
   else if (lockoutUnchecked && ask.kinds.includes('lockout')) limitations.push(`a lockout names the computer that caused it where the domain would be, so its domain cannot be checked: lockouts of any account named ${ask.account.name} are listed as same-name events and not counted`);

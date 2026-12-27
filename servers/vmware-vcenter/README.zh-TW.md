@@ -15,7 +15,7 @@
 | `host_state` | 一台 ESXi 主機的連線、電源、維護與健康狀態、硬體、CPU 與記憶體使用量、開機時間與 VM 數 | `host` |
 | `host_vms` | 一台 ESXi 主機現在上面的 VM：名稱、電源狀態、guest 名稱、位址、CPU 與記憶體大小；範本不列入 | `host`、`powerState`、`limit`、`cursor` |
 | `cluster_summary` | 一個或全部叢集的 DRS 與 HA 設定、主機狀態、VM 數、CPU 與記憶體總量及使用量 | `cluster` |
-| `datastore_usage` | 容量、可用空間、已用與已配置百分比，最滿的排前面 | `datastore`、`cluster`、`limit`、`cursor` |
+| `datastore_usage` | 容量、可用空間、已用與已配置百分比，最滿的排前面；只查一個 `datastore` 時另列掛載它的主機和放在上面的 VM（最多列 200 台；有 VM 沒回它用哪些 datastore，或掛載主機、列出的 VM 有欄位沒讀到時，回答是 partial） | `datastore`、`cluster`、`limit`、`cursor` |
 | `recent_vm_moves` | 時間窗內的遷移（手動、DRS、relocate）、HA 重啟、開機、註冊、建立、移除與改名，舊的在前 | `window`、`vm`、`cluster`、`host`、`limit`、`cursor` |
 | `recent_tasks` | 時間窗內排入的 vCenter 工作，舊的在前：做了什麼、對哪個物件、誰做的、狀態與錯誤 | `window`、`vm`、`host`、`state`、`limit`、`cursor` |
 
