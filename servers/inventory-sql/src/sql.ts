@@ -90,7 +90,10 @@ export function listSql(q: ListQuery): Statement {
   const select = q.select.length ? q.select : visible;
   for (const f of select) if (!visible.includes(f)) throw new ToolError('invalid_param', 'unknown_field', `field ${f} cannot be returned`);
   if (q.orderBy && !visible.includes(q.orderBy.field)) throw new ToolError('invalid_param', 'unknown_field', `cannot order by ${q.orderBy.field}`);
-  const order = (q.orderBy ? `v.${id(q.orderBy.field)} ${q.orderBy.direction === 'desc' ? 'DESC' : 'ASC'} NULLS LAST, ` : '') + `v.${id(q.view.key)}`;
+  // rc.14: the key need not be unique (a list view over a relation object, e.g. one row per host and iLO): the visible fields
+  // break ties, so pages read with offset never repeat or skip a row (hidden fields never set the order)
+  const ties = visible.filter((f) => f !== q.view.key).map((f) => `v.${id(f)} NULLS LAST`);
+  const order = [...(q.orderBy ? [`v.${id(q.orderBy.field)} ${q.orderBy.direction === 'desc' ? 'DESC' : 'ASC'} NULLS LAST`] : []), `v.${id(q.view.key)}`, ...ties].join(', ');
   const lim = b.add(q.limit), off = b.add(q.offset);
   const text = `WITH base AS (SELECT * FROM ${id(q.schema)}.${id(q.view.object)} v${where.length ? ' WHERE ' + where.join(' AND ') : ''})
 SELECT pg_catalog.now() AS snapshot,

@@ -48,6 +48,8 @@ Three more optional view settings keep results short and their values clear (v0.
 - `valueNotes`: `{field: {value: sentence}}`, what a value means (at most 300 characters each). A result whose rows or group keys hold the value, or whose `eq`/`in` filter names it, carries the sentence once in `limitations` (list, count and resolve). An `eq`/`in` filter on a string field matches regardless of case, and so does its note. The sentences speak only of the rows, groups or candidates actually delivered; when the response limit is short, fewer rows are delivered (paging continues from the next row), and if even one row does not fit with all its sentences, the last sentences are left out and the result says how many. The filter `value` help of `list_assets` and `count_assets` names the noted values (without the sentences), so a filter can use them.
 - `rowNote`: what one row of the view is (at most 200 characters), for example "one row per host and source; the number of rows is not the number of distinct hosts". List and count results carry it once.
 
+A view's `key` need not be unique, so a list view can sit on a relation object (one row per host and iLO, for example): from v0.1.0-rc.14 the list order breaks ties on the visible fields after the key, so paging never repeats or skips a row.
+
 `count_assets` returns the total, or the values of the grouped fields with each group's count (only the largest groups). It names the views and refers to `list_assets` for their fields and for the records themselves, unless some caller may call `count_assets` but not `list_assets` (or `list_assets` is disabled); then it lists the fields itself and does not mention `list_assets`.
 
 <a id="permissions"></a>

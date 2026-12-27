@@ -12,6 +12,7 @@ Read-only MCP server for Active Directory, over LDAP. It answers what the domain
 | `account_status` | whether one user account is enabled, locked, has an expired password, when it last logged on and when its password was set and expires; asked of every controller of the domain | `account`, `domain` |
 | `account_search` | user accounts whose sign-in name, user principal name, display name or common name starts with the given text | `query`, `domain`, `limit` |
 | `group_members` | the user accounts that are direct members of a group, and the groups nested directly in it | `group`, `domain`, `limit` |
+| `locked_accounts` | user accounts locked out now (the computed lockout flag), latest lockout first, read with the PDC emulator as the reference | `domain`, `limit` |
 | `domain_controllers` | for each configured controller: whether it answers, host name, clock compared with this service, whether it holds the PDC emulator role | `domain` |
 
 <a id="read-only"></a>
@@ -28,7 +29,7 @@ Read-only MCP server for Active Directory, over LDAP. It answers what the domain
 
 - `account_status` asks **every** configured controller of the domain, because lockout and logon values are kept per controller. The answer lists each controller's own values in `controllers[]`.
 - `enabled` comes from `userAccountControl` (bit 2). `locked` and `passwordExpired` come only from the computed attribute `msDS-User-Account-Control-Computed`; `lockoutTime` alone does not say (it stays set after the lockout window passes). A value the directory did not return is `unknown`, never `no`.
-- When controllers disagree on a state, the value is `differs`, `controllersAgree` is `false` and a limitation says so; nothing is averaged or picked. The controller holding the PDC emulator role is authoritative for lockout (`domain_controllers` shows which one it is).
+- When controllers disagree on a state, the value is `differs`, `controllersAgree` is `false` and a limitation says so; nothing is averaged or picked. The controller holding the PDC emulator role is authoritative for lockout (`domain_controllers` shows which one it is). `locked_accounts` reads the accounts whose `lockoutTime` is set (a fixed filter, `lockoutTime>=1`, read page by page with the paged results control until the controller's last page, at most 2000 per OU that is read; no size limit is sent, so a controller that stops early with "size limit exceeded" counts as not answering instead of its front part being taken as the whole; past 2000 the count is a lower bound) and lists those the computed flag says are locked; it uses the answer of the PDC emulator, and when that controller does not answer it lists what the others report (with `lockedOn`) and the count is a lower bound.
 - `lastLogon` is kept separately by each controller: the latest of the controllers that answered is shown, a lower bound when one did not answer. `lastLogonTimestamp` is replicated with up to about 14 days of delay and does not prove a recent logon.
 - Not found on every controller is `not_found` with an exact 0, and the message says that not finding an account is not proof it never existed. Not found while a controller did not answer is `partial` with a lower bound of 0. Found on only some controllers is reported as such.
 - Computers and contacts are not accounts here: only person objects of class user are read.

@@ -46,6 +46,7 @@ SYSTEM = 'vcenter'
 MOREF = {'vm': re.compile(r'vm-\d{1,12}'), 'host': re.compile(r'host-\d{1,12}')}
 UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 CANDIDATES = 20
+DATASTORE_VMS_SHOWN = 200   # one datastore: at most this many VMs are named (rc.14)
 ROLE = {**{t.split('.')[-1]: 'landing' for t in MOVE_LANDING}, **{t: 'created' for t in MOVE_CREATED}}
 TASK_STATES = ('success', 'error', 'running', 'queued')
 POWER_STATES = ('poweredOn', 'poweredOff', 'suspended')
@@ -474,7 +475,9 @@ class Tools:
     async def datastore_usage(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'PropertyCollector'
         limit = self._limit(args)
-        view = await self._snapshot(ctx, {'datastores'})
+        one = 'datastore' in args
+        # one datastore: the VMs are read too, so the row can say which hosts mount it and which VMs use it
+        view = await self._snapshot(ctx, {'datastores', 'vms'} if one else {'datastores'})
         r = self._snapshot_result(ctx, view, api)
         stores = view.datastores
         if 'cluster' in args:
@@ -491,6 +494,8 @@ class Tools:
                 return self._err(ctx, api, 'not_found', 'not_in_inventory', 'no datastore visible to this server has this name',
                                  time=r['time'], limitations=r['limitations'])
         rows = []
+        used_by: set[str] = set()   # one datastore: the VMs on it and the hosts that mount it, whose read errors count too
+        mounted_on: set[str] = set()
         for d in stores:
             cap, free, unc = d.get('capacityBytes'), d.get('freeBytes'), d.get('uncommittedBytes')
             used = round(100 * (cap - free) / cap, 1) if cap and free is not None else None
@@ -500,13 +505,39 @@ class Tools:
                          'accessible': d.get('accessible'), 'maintenanceMode': d.get('maintenanceMode'),
                          'hostCount': len([h for h in d.get('hostIds') or [] if view.patterns is None or h in view.hosts]),
                          'vmCount': d.get('vmCount')})
+            if one:
+                mounted_on |= {h for h in d.get('hostIds') or [] if h in view.hosts}
+                hosts = sorted({view.hosts[h].get('name') or h for h in d.get('hostIds') or [] if h in view.hosts}, key=_norm)
+                vms = sorted((v for v in view.vms if d['id'] in (v.get('datastoreIds') or [])), key=lambda v: (_norm(v.get('name')), v['id']))
+                used_by |= {v['id'] for v in vms}
+                rows[-1]['hosts'] = hosts
+                rows[-1]['vms'] = [{'name': v.get('name'), 'powerState': v.get('powerState'), 'template': v.get('template'),
+                                    'host': (view.host_of(v) or {}).get('name')} for v in vms[:DATASTORE_VMS_SHOWN]]
+                rows[-1]['vmsListed'] = len(vms)
+                if len(vms) > DATASTORE_VMS_SHOWN:
+                    r['limitations'].append(f"{d.get('name')}: {len(vms)} VMs use this datastore; the first {DATASTORE_VMS_SHOWN} "
+                                            'by name are listed in vms')
         # fullest first; unknown usage last; name breaks ties so pages are stable
         rows.sort(key=lambda x: (x['usedPercent'] is None, -(x['usedPercent'] or 0), _norm(x['name']), x['id']))
         if any(x['accessible'] is False for x in rows):
             r['limitations'].append('an inaccessible datastore reports the capacity and free space vCenter saw last')
         if view.restricted:
             r['limitations'].append('datastores mounted on a host of the caller\'s clusters are listed; hostCount counts those hosts only')
-        r = self._with_errors(r, view, {d['id'] for d in stores})
+            if one:
+                # the same words whether or not other hosts or VMs use it, so the note tells nothing about them
+                r['limitations'].append("hosts and vms list only those in the caller's clusters; vmCount counts every VM vCenter sees on the datastore")
+        elif one:
+            r['limitations'].append('vms lists the VMs (and templates) that have files on this datastore, as vCenter sees them now; '
+                                    'vmsListed counts them and can differ from vmCount when vCenter did not return some VMs')
+        ids = {d['id'] for d in stores} | used_by | mounted_on
+        if one:
+            # a visible VM that did not return its datastores cannot be matched to this one: it may be missing from vms
+            unmatched = {e['id'] for e in view.errors if e.get('kind') == 'vm' and e.get('property') == 'datastore'}
+            ids |= unmatched
+            if unmatched:
+                r['limitations'].append(f'{len(unmatched)} VM(s) did not return which datastores they use: vms and vmsListed can '
+                                        'miss VMs on this datastore')
+        r = self._with_errors(r, view, ids)
         return self._page(ctx, 'datastore_usage', args, r, rows, limit, True)
 
     # ---- history ---------------------------------------------------------------------------------------------------
@@ -1058,7 +1089,7 @@ class Tools:
                self.cluster_summary),
             mk('datastore_usage', 'Datastore capacity and usage',
                'Capacity, free space, used and provisioned percent of datastores, fullest first; optionally one datastore or '
-               'the datastores of one cluster. Paged.',
+               'the datastores of one cluster. Give one datastore to also get the hosts that mount it and the VMs on it. Paged.',
                _obj({'datastore': _str('datastore name', 200), 'cluster': _str('cluster name', 80), 'limit': limit,
                      'cursor': cursor}, []), self.datastore_usage),
             mk('recent_vm_moves', 'VM moves and starts from vCenter events',

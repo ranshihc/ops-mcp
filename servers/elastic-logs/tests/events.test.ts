@@ -431,6 +431,141 @@ test('account_events: scopes, a broken answer, and a silent source are not passe
   } finally { await env.close(); }
 });
 
+// ------------------------------------------------------------------ rc.14: account_events without an account
+
+test('rc.14 account_events without account: lockouts and failed logons of every account, most events first, exact counts per kind', async () => {
+  const env = await setup([...securityDocs(), secDoc({ time: T(12), host: 'dc02', code: '4625', target: 'JDOE', status: '0xc000006a' })], { events: null });
+  try {
+    const r = await env.call('account_events', { window: JAN });
+    assert.equal(r.status, 'ok');
+    assert.deepEqual([r.count.value, r.count.precision], [11, 'exact'], 'the record of the System channel and the other kinds are not counted');
+    const s = one(r, 'account_events_by_account');
+    assert.deepEqual([s.kinds, s.lockouts, s.failedLogons, s.accountsListed, s.accountsCut], [['lockout', 'failed_logon'], 3, 8, 2, false]);
+    const rows = of(r, 'account_event_account');
+    assert.deepEqual(rows.map((x) => [x.account, x.events, x.lockouts, x.failedLogons]), [['jdoe', 9, 3, 6], ['asmith', 2, 0, 2]], 'JDOE and jdoe are one account');
+    assert.deepEqual(rows[0].callerComputers, [{ value: 'WS01', count: 2 }, { value: 'WS02', count: 1 }]);
+    assert.deepEqual(rows[0].recordedOn, [{ host: 'dc01', count: 7 }, { host: 'dc02', count: 2 }]);
+    assert.equal(rows[0].lastAt, '2026-01-02T12:00:00.000Z');
+    assert.equal(rows[0].lastLockoutAt, '2026-01-02T09:05:00.000Z');
+    assert.equal(rows[1].lastLockoutAt, null);
+    assert.deepEqual(one(r, 'security_coverage').domainControllersWithoutRecords, ['dc03']);
+    assert.ok(r.limitations.some((x) => /dc03 sent no Security records/.test(x)));
+    assert.ok(r.limitations.some((x) => /grouped by the name in the event/.test(x)));
+    assert.ok(!of(r, 'account_event_example').length, 'no examples without an account');
+    const lock = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual(of(lock, 'account_event_account').map((x) => [x.account, x.lockouts, 'failedLogons' in x]), [['jdoe', 3, false]]);
+    assert.equal(lock.count.value, 3);
+  } finally { await env.close(); }
+});
+
+test('rc.14 account_events without account: other kinds are refused; scopes as with an account; the list is cut at listShown and says so', async () => {
+  const env = await setup(securityDocs(), { events: null, top: { listShown: 1 } });
+  try {
+    const bad = await env.call('account_events', { window: JAN, kinds: ['lockout', 'password_reset'] });
+    assert.deepEqual([bad.status, bad.reason?.code], ['invalid_param', 'invalid_enum']);
+    assert.match(String(bad.reason?.message), /only lockout and failed_logon/);
+    assert.deepEqual([(await env.call('account_events', { window: JAN }, 'web')).reason?.code, (await env.call('account_events', { window: JAN }, 'linonly')).reason?.code], ['scope_not_granted', 'scope_not_granted']);
+    const cut = await env.call('account_events', { window: JAN });
+    assert.equal(cut.status, 'partial');
+    assert.equal(cut.coverage.source, 'partial', 'a cut list is not a complete answer');
+    assert.deepEqual([cut.count.value, cut.count.precision], [10, 'exact'], 'the counts per kind still cover every account');
+    assert.deepEqual(of(cut, 'account_event_account').map((x) => x.account), ['jdoe']);
+    assert.equal(one(cut, 'account_events_by_account').accountsCut, true);
+    assert.ok(cut.limitations.some((x) => /2 accounts have events; the 1 with the most are listed/.test(x)));
+    env.fake.opts.tamper = (a, req) => { if (req.aggs?.n_lockout) a.aggregations.n_lockout.doc_count = 1; };
+    const gap = await env.call('account_events', { window: JAN });
+    assert.deepEqual([gap.status, gap.reason?.code], ['failed', 'source_shape']);
+    env.fake.opts.tamper = (a, req) => { if (req.aggs?.accounts) delete a.aggregations.accounts.buckets; };
+    assert.equal((await env.call('account_events', { window: JAN })).reason?.code, 'source_shape');
+    env.fake.opts.tamper = undefined;
+    const body = env.fake.log.map((l) => l.body).find((b: any) => b?.aggs?.accounts);
+    assert.equal(body.aggs.accounts.terms.size, 500, 'up to 500 names are read, so names in two cases can be merged before the order is taken');
+  } finally { await env.close(); }
+});
+
+/** a security record whose event names no account */
+const noName = (o: Parameters<typeof secDoc>[0]): Doc => { const d = secDoc(o); delete d['winlog.event_data.TargetUserName']; return d; };
+
+test('rc.14 account_events without account (Codex P1-02): events without an account, the latest event, and cut sub-lists make the list partial', async () => {
+  // a lockout at 01:00 names jdoe; the one at 08:00 names no account
+  const env = await setup([secDoc({ time: T(1), host: 'dc01', code: '4740', target: 'jdoe', domain: 'WS01' }), noName({ time: T(8), host: 'dc01', code: '4740', target: 'x', domain: 'WS02' }), secDoc({ time: T(8), host: 'dc02', code: '4625', target: 'y' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' })], { events: null });
+  try {
+    const r = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([r.count.value, r.count.precision, r.status, r.coverage.source, r.coverage.truncated.byRows], [2, 'exact', 'partial', 'partial', true]);
+    const s = one(r, 'account_events_by_account');
+    assert.deepEqual([s.unattributedEvents, s.accountsListed, s.accountsCut], [1, 1, false]);
+    assert.deepEqual(of(r, 'account_event_account').map((x) => [x.account, x.lockouts]), [['jdoe', 1]]);
+    assert.equal(r.time.dataRange?.last, T(8).replace('Z', '.000Z'), 'the latest of every event, also the one without an account');
+    assert.ok(r.limitations.some((x) => /1 of the 2 events name no account/.test(x)), r.limitations.join(' | '));
+    // an answer whose groups do not add up to the records found (here the count without a name is lost) is not complete either
+    env.fake.opts.tamper = (a, req) => { if (req.aggs?.no_account) a.aggregations.no_account.doc_count = 0; };
+    const off = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([off.status, off.count.value, off.count.precision], ['partial', 2, 'exact']);
+    assert.ok(off.limitations.some((x) => /the accounts found cover 1 records and the search found 2/.test(x)), off.limitations.join(' | '));
+    env.fake.opts.tamper = undefined;
+  } finally { await env.close(); }
+  const only = await setup([noName({ time: T(8), host: 'dc01', code: '4740', target: 'x', domain: 'WS02' }), secDoc({ time: T(8), host: 'dc02', code: '4625', target: 'y' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' })], { events: null });
+  try {
+    const r = await only.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([r.count.value, r.count.precision, r.status], [1, 'exact', 'partial']);
+    assert.deepEqual([one(r, 'account_events_by_account').unattributedEvents, of(r, 'account_event_account').length], [1, 0]);
+  } finally { await only.close(); }
+  // one account, two lockouts from two computers, recorded on two hosts; the sub-lists hold one entry each
+  const sub = await setup([secDoc({ time: T(1), host: 'dc01', code: '4740', target: 'jdoe', domain: 'WS01' }), secDoc({ time: T(2), host: 'dc02', code: '4740', target: 'jdoe', domain: 'WS02' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' })], { events: null, account: { groupTerms: 1 } });
+  try {
+    const r = await sub.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([r.count.value, r.status, r.coverage.truncated.byRows], [2, 'partial', true]);
+    assert.equal(of(r, 'account_event_account')[0].callerComputers.length, 1);
+    assert.ok(r.limitations.some((x) => /for some accounts not every host or computer is listed/.test(x)));
+  } finally { await sub.close(); }
+  // an account with fewer, newer events is past listShown: the latest time still comes from it
+  const late = await setup([...rep(3, (i) => secDoc({ time: T(1, i), host: 'dc01', code: '4740', target: 'jdoe', domain: 'WS01' })), secDoc({ time: T(20), host: 'dc02', code: '4740', target: 'asmith', domain: 'WS01' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' })], { events: null, top: { listShown: 1 } });
+  try {
+    const r = await late.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual(of(r, 'account_event_account').map((x) => x.account), ['jdoe']);
+    assert.equal(r.time.dataRange?.last, T(20).replace('Z', '.000Z'));
+  } finally { await late.close(); }
+  const full = await setup([secDoc({ time: T(1), host: 'dc01', code: '4740', target: 'jdoe', domain: 'WS01' }), secDoc({ time: T(8), host: 'dc02', code: '4625', target: 'y' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' })], { events: null });
+  try {
+    const r = await full.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([r.status, r.count.value, r.count.precision, r.coverage.truncated.byRows, one(r, 'account_events_by_account').unattributedEvents], ['ok', 1, 'exact', false, 0]);
+  } finally { await full.close(); }
+});
+
+test('rc.14 account_events without account (Codex P1-03): names are merged before the order; names left unread make the order "among the names read"', async () => {
+  const docs = [
+    ...rep(5, (i) => secDoc({ time: T(1, i), host: 'dc01', code: '4740', target: 'a', domain: 'WS01' })),
+    ...rep(4, (i) => secDoc({ time: T(2, i), host: 'dc01', code: '4740', target: 'b', domain: 'WS01' })),
+    ...rep(3, (i) => secDoc({ time: T(3, i), host: 'dc01', code: '4740', target: 'cc', domain: 'WS01' })),
+    ...rep(3, (i) => secDoc({ time: T(4, i), host: 'dc01', code: '4740', target: 'CC', domain: 'WS01' })),
+    secDoc({ time: T(8), host: 'dc02', code: '4625', target: 'y' }), secDoc({ time: T(8), host: 'dc03', code: '4625', target: 'y' }),
+  ];
+  const env = await setup(docs, { events: null, top: { listShown: 1 } });
+  try {
+    // every name read: cc and CC are one account with 6, the first
+    const r = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([r.count.value, r.count.precision], [15, 'exact']);
+    assert.deepEqual(of(r, 'account_event_account').map((x) => [x.account.toLowerCase(), x.events]), [['cc', 6]]);
+    assert.ok(!('orderAmongRead' in one(r, 'account_events_by_account')));
+    assert.ok(r.limitations.some((x) => /case aside; most events first/.test(x)));
+    // the source keeps only the two largest names (a, b) and counts the rest as other: the order is only among the names read
+    env.fake.opts.tamper = (a, req) => {
+      if (!req.aggs?.accounts) return;
+      const acc = a.aggregations.accounts;
+      const kept = acc.buckets.filter((b: any) => b.key === 'a' || b.key === 'b');
+      acc.sum_other_doc_count = acc.buckets.filter((b: any) => !kept.includes(b)).reduce((n: number, b: any) => n + b.doc_count, 0);
+      acc.buckets = kept;
+    };
+    const cut = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
+    assert.deepEqual([cut.count.value, cut.count.precision, cut.status], [15, 'exact', 'partial']);
+    assert.deepEqual(of(cut, 'account_event_account').map((x) => x.account), ['a']);
+    assert.equal(one(cut, 'account_events_by_account').orderAmongRead, true);
+    assert.ok(cut.limitations.some((x) => /ordered among the names read only/.test(x)), cut.limitations.join(' | '));
+    assert.ok(!cut.limitations.some((x) => /most events first|with the most events are listed/.test(x)), 'no claim of the order of every account');
+    env.fake.opts.tamper = undefined;
+  } finally { await env.close(); }
+});
+
 // ------------------------------------------------------------------ review round 1 (Codex P1-01 .. P1-07)
 
 test('P1-01 host_events: the oldest record is asked with the host condition of the question, never from the whole index', async () => {

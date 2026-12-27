@@ -15,7 +15,7 @@ Read-only MCP server for one VMware vCenter, through the vSphere API (pyVmomi). 
 | `host_state` | connection, power, maintenance and health state, hardware, CPU and memory usage, uptime and VM counts of one ESXi host | `host` |
 | `host_vms` | the VMs on one ESXi host now: name, power state, guest name, addresses, CPU and memory size; templates are not listed | `host`, `powerState`, `limit`, `cursor` |
 | `cluster_summary` | DRS and HA settings, host states, VM counts, CPU and memory totals and usage of one cluster or of all | `cluster` |
-| `datastore_usage` | capacity, free space, used and provisioned percent, fullest first | `datastore`, `cluster`, `limit`, `cursor` |
+| `datastore_usage` | capacity, free space, used and provisioned percent, fullest first; with one `datastore` also the hosts that mount it and the VMs on it (at most 200 named; a VM that did not return its datastores, or a read error of a mounting host or a listed VM, makes the answer partial) | `datastore`, `cluster`, `limit`, `cursor` |
 | `recent_vm_moves` | migrations (manual, DRS, relocation), HA restarts, power-ons, registrations, creations, removals and renames in a window, oldest first | `window`, `vm`, `cluster`, `host`, `limit`, `cursor` |
 | `recent_tasks` | vCenter tasks queued in a window, oldest first: what, on which object, by whom, state and error | `window`, `vm`, `host`, `state`, `limit`, `cursor` |
 

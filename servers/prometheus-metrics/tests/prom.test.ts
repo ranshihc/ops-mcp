@@ -272,10 +272,38 @@ test('prometheus-metrics tools against a fake Prometheus', async (t) => {
       assert.equal(nothing.status, 'denied');
     });
 
+    await t.test('rc.14: without a layer, metric_stats uses the only layer that knows the target; none: unknown_target; several: layer_required', async () => {
+      const r = await call('metric_stats', { target: 'web-01', metric: 'cpu', window: HOUR });
+      assert.equal(r.status, 'ok');
+      assert.equal(f(r).layer, 'host');
+      assert.ok(r.limitations.some((x) => /layer host was used because it is the only layer of metric cpu that knows target "web-01"/.test(x)));
+      const v = await call('metric_stats', { target: 'VM-A', metric: 'cpu', window: HOUR });
+      assert.deepEqual([v.status, f(v).layer, f(v).target], ['ok', 'vm', 'vm-a']);
+      const none = await call('metric_stats', { target: 'nobody', metric: 'cpu', window: HOUR });
+      assert.deepEqual([none.status, none.reason?.code], ['not_found', 'unknown_target']);
+      assert.match(String(none.reason?.message), /no layer of metric cpu \(host, vm\)/);
+      // an out-of-scope caller is refused before any layer is asked
+      assert.equal((await call('metric_stats', { target: 'db-01', metric: 'cpu', window: HOUR }, 1)).reason?.code, 'scope_not_granted');
+      // the presence checks keep the caller's scope
+      const before = fake.queries.length;
+      await call('metric_stats', { target: 'web-01', metric: 'cpu', window: HOUR }, 1);
+      const presence = fake.queries.slice(before).map((q) => q.params.query ?? '').filter((q) => /^count\(max_over_time\(/.test(q));
+      assert.equal(presence.length, 2);
+      assert.ok(presence.every((q) => q.includes('(?i)^(?:web') && !/=~"\.\+"/.test(q)), presence.join(' | '));
+      const { call: twin } = setup(fake, {
+        layers: { host: { description: 'hosts', label: 'instance', presence: 'up{job="node",{{sel}}}' }, host2: { description: 'hosts again', label: 'instance', presence: 'up{job="node",{{sel}}}' } },
+        metrics: { cpu: { description: 'CPU busy', unit: '%', formulas: { host: 'cpu_idle{{{sel}}}', host2: 'cpu_idle{{{sel}}}' }, perTarget: 'avg' } },
+      } as Partial<PromConfig>);
+      const both = await twin('metric_stats', { target: 'web-01', metric: 'cpu', window: HOUR });
+      assert.deepEqual([both.status, both.reason?.code], ['invalid_param', 'layer_required']);
+      assert.match(String(both.reason?.message), /give layer: host, host2/);
+      const single = await call('metric_stats', { target: 'web-01', metric: 'mem', window: HOUR });
+      assert.equal(single.status, 'ok', 'a metric of one layer needs no layer and no presence check');
+    });
+
     await t.test('invalid parameters', async () => {
       const codes = async (args: Record<string, unknown>, name = 'metric_stats') => (await call(name, args)).reason?.code;
       assert.equal(await codes({ target: 'web-01', metric: 'nope', layer: 'host', window: HOUR }), 'invalid_enum');
-      assert.equal(await codes({ target: 'web-01', metric: 'cpu', window: HOUR }), 'layer_required');
       assert.equal(await codes({ target: 'web-01', metric: 'mem', layer: 'vm', window: HOUR }), 'metric_not_in_layer');
       assert.equal(await codes({ target: 'web-01', metric: 'cpu', layer: 'host', window: { last: '40d' } }), 'window_too_long');
       assert.equal(await codes({ target: 'web-01', metric: 'cpu', layer: 'host', window: { start: '2026-01-01T00:00:10Z', end: '2026-01-01T00:00:50Z' } }), 'window_too_short');

@@ -113,6 +113,9 @@ function runAggs(docs: Doc[], aggs: Record<string, any>, opts: FakeEs['opts']): 
     } else if (a.max) {
       const ms = docs.flatMap((x) => values(x, a.max.field)).map(num).filter(Number.isFinite);
       out[name] = ms.length ? { value: Math.max(...ms), value_as_string: new Date(Math.max(...ms)).toISOString() } : { value: null };
+    } else if (a.missing) {
+      const d = docs.filter((x) => !values(x, a.missing.field).length);
+      out[name] = { doc_count: d.length, ...runAggs(d, sub, opts) };
     } else if (a.cardinality) {
       out[name] = { value: new Set(docs.flatMap((x) => values(x, a.cardinality.field)).map(String)).size };
     } else if (a.terms) {

@@ -9,7 +9,7 @@ import { ToolError } from '../../../shared/src/errors.ts';
 import { isIpv4, nameOrIp, oneOf, plainText, timeWindow, type ParsedWindow } from '../../../shared/src/params.ts';
 import { baseResult, errorResult, exactCount, lowerBoundCount, settleStatus, type ToolResult } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
-import { ACCOUNT_KINDS, accountMainBody, accountObserveBody, assembleAccountEvents, type AccountKind } from './accountEvents.ts';
+import { ACCOUNT_KINDS, ACCOUNT_READ, BY_ACCOUNT_KINDS, accountMainBody, accountObserveBody, accountsMainBody, assembleAccountEvents, assembleAccountsEvents, type AccountKind } from './accountEvents.ts';
 import { guardRefusal, type Deadline, type EsClient, type EsPage } from './client.ts';
 import type { ElasticConfig } from './config.ts';
 import { assembleEvents, eventBody, eventPlan, failedEventPart, type EventAsk, type EventPages, type EventPart, type EventRules, type EventSource, type Level } from './events.ts';
@@ -166,12 +166,31 @@ export function eventTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
 
   async function accountEvents(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const A = ae as NonNullable<typeof ae>;
-    const account = parseAccount(args.account);
-    const kinds: AccountKind[] = args.kinds === undefined ? [...ACCOUNT_KINDS] : [...new Set((Array.isArray(args.kinds) ? args.kinds : [args.kinds]).map((k) => oneOf(k, ACCOUNT_KINDS, 'kinds')))];
+    const byAccount = args.account === undefined;   // rc.14: no account = lockouts and failed logons of every account
+    const account = byAccount ? null : parseAccount(args.account);
+    const kinds: AccountKind[] = args.kinds === undefined ? (byAccount ? [...BY_ACCOUNT_KINDS] : [...ACCOUNT_KINDS]) : [...new Set((Array.isArray(args.kinds) ? args.kinds : [args.kinds]).map((k) => oneOf(k, ACCOUNT_KINDS, 'kinds')))];
     if (!kinds.length) throw new ToolError('invalid_param', 'invalid_type', 'kinds must hold at least one kind of event');
+    if (byAccount && kinds.some((k) => !(BY_ACCOUNT_KINDS as readonly string[]).includes(k))) throw new ToolError('invalid_param', 'invalid_enum', `without an account only ${BY_ACCOUNT_KINDS.join(' and ')} can be asked (answered by account); give account for the other kinds`);
     const pw = timeWindow(args.window, cfg.maxWindowDays);
     if (ctx.caller.scopePatterns('hosts') !== null) throw deny('this caller may read the events of some hosts only, so it may not ask by account (the answer lists hosts)');
     if (!ctx.caller.allowsScope('logsources', 'windows')) throw deny('this caller may not read the requested log source');
+    if (account === null) {
+      const ask = { kinds, window: pw.effective };
+      let part: EventPart;
+      try {
+        const timeout = cfg.events?.searchTimeoutMs ?? 8000;
+        const [main, observe] = await Promise.all([
+          // the names are merged case aside after they are read: read up to ACCOUNT_READ names (the order is proven only when all were read)
+          client.search(A.index, accountsMainBody(A, ask, Math.max(ACCOUNT_READ, cfg.listShown), timeout), late(ctx)),
+          optionalPage(A.index, accountObserveBody(A, ask, timeout), ctx),
+        ]);
+        part = assembleAccountsEvents(A, ask, cfg.domainControllers, cfg.listShown, { main, observe });
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        part = failedEventPart('windows', { code: err.code, message: err.message });
+      }
+      return finish(ctx, [part], [], pw, 'account events', [], 'this holds what the Security logs of the hosts that send them contain');
+    }
     const ask = { account, kinds, window: pw.effective };
     let part: EventPart;
     try {
@@ -222,9 +241,9 @@ export function eventTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
       ...common,
       name: 'account_events',
       title: 'Lockouts, failed logons and changes of an account',
-      description: 'What happened to this account in a time window, from the Windows Security log: lockouts (and which computer caused them), failed logons (by reason and origin), password changes and resets (counted as attempts, with the audit outcome when the source has it), disabling and enabling (and by whom), with the newest examples. Also says which hosts sent Security records, so a silent domain controller is visible. Counts are exact only when the status is ok and the count precision is exact.',
+      description: 'What happened to this account in a time window, from the Windows Security log: lockouts (and which computer caused them), failed logons (by reason and origin), password changes and resets (counted as attempts, with the audit outcome when the source has it), disabling and enabling (and by whom), with the newest examples. Leave out account to ask which accounts were locked out or failed to sign in (kinds lockout and failed_logon only): exact counts per kind, accounts with the most events first (when the source has more names than are read, the order is among the names read and the result says so). Also says which hosts sent Security records, so a silent domain controller is visible. Counts are exact only when the status is ok and the count precision is exact.',
       inputSchema: {
-        account: z.string().max(256).describe('sign-in name: jdoe, DOMAIN\\jdoe or jdoe@example.local'),
+        account: z.string().max(256).optional().describe('sign-in name: jdoe, DOMAIN\\jdoe or jdoe@example.local; leave out for every account (lockout and failed_logon only)'),
         window: windowInput,
         kinds: z.array(z.enum(ACCOUNT_KINDS)).min(1).max(ACCOUNT_KINDS.length).optional().describe('which events: lockout, failed_logon, password_change, password_reset, disabled, enabled (default: all)'),
       },

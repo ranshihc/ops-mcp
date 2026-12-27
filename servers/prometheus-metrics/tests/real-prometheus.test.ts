@@ -55,6 +55,15 @@ test('prometheus-metrics against a real Prometheus', { skip }, async (t) => {
     assert.equal(disks.facts.length, 2, 'metric_stats lists each series of one target with its labels');
   });
 
+  await t.test('rc.14 metric_stats without a layer: the one layer that knows the target, in real PromQL', async () => {
+    const h = await call('metric_stats', { target: 'WEB-01', metric: 'cpu', window: HOUR });
+    assert.deepEqual([h.status, f(h).layer, f(h).target], ['ok', 'host', 'web-01']);
+    const v = await call('metric_stats', { target: 'vm-a', metric: 'cpu', window: HOUR });
+    assert.deepEqual([v.status, f(v).layer, f(v).avg], ['ok', 'vm', 33]);
+    const none = await call('metric_stats', { target: 'ghost-01', metric: 'cpu', window: HOUR });
+    assert.deepEqual([none.status, none.reason?.code], ['not_found', 'unknown_target']);
+  });
+
   await t.test('metric_rank: same ranks, counts and step counts as the fake', async () => {
     const top = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, top_n: 3 });
     assert.deepEqual(top.facts.map((x) => [x.target, x.avg, x.validSteps]), [['db-01', 70, 30], ['web-01', 50.67, 60], ['web-02', 20, 60]]);

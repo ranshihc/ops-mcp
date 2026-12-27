@@ -42,7 +42,14 @@ export interface SearchOut {
 export interface AdSession {
   /** one search; at most `limit` entries are returned, `more` says whether the source held more */
   search(base: string, scope: 'base' | 'sub', filter: string, attributes: string[], limit: number): Promise<SearchOut>;
+  /** a search read page by page (paged results control) until the controller's last page, which carries no cookie; reading stops
+   *  after more than `budget` entries (`more` true). No size limit is sent, so a controller that ends the search early with "size
+   *  limit exceeded" (one that does not page) makes this throw instead of returning a front part as the whole */
+  searchPaged(base: string, scope: 'base' | 'sub', filter: string, attributes: string[], budget: number): Promise<SearchOut>;
 }
+
+/** entries asked per page by searchPaged: below 1000, the default MaxPageSize of a domain controller */
+export const PAGE_SIZE = 500;
 
 export interface AdClient {
   /** open a session to one controller of a domain, run `fn`, close it; throws a ToolError with a fixed message on failure */
@@ -54,6 +61,12 @@ export interface AdClient {
 const UNCERTAIN_BIND_PAUSE_MS = 60_000;
 const TLS_CODES = /^(CERT_|ERR_TLS|ERR_SSL|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|HOSTNAME_MISMATCH|ERR_CERT)/;
 const NET_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE']);
+
+function toEntry(e: { dn: string; [k: string]: unknown }): AdEntry {
+  const attrs: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(e)) if (k !== 'dn') attrs[k] = valuesOf(v);
+  return { dn: String(e.dn), attrs };
+}
 
 /** A failure of the controller connection or the bind, as a ToolError with a fixed, safe message. */
 export function classify(e: unknown): ToolError {
@@ -199,12 +212,23 @@ export function adClient(cfg: AdConfig, deps: AdClientDeps = {}): AdClient {
               timeLimit: Math.max(1, Math.ceil(Math.min(cfg.ldap.requestTimeoutMs, d.remainingMs()) / 1000)),
             };
             const res = await client.search(base, opts);
-            const all = res.searchEntries.map((e): AdEntry => {
-              const attrs: Record<string, string[]> = {};
-              for (const [k, v] of Object.entries(e)) if (k !== 'dn') attrs[k] = valuesOf(v);
-              return { dn: String(e.dn), attrs };
-            });
+            const all = res.searchEntries.map(toEntry);
             return { entries: all.slice(0, limit), more: all.length > limit };
+          },
+          async searchPaged(base, scope, filter, attributes, budget) {
+            if (lost || !client.isBound) throw new ToolError('failed', 'source_unreachable', 'the connection to the controller was lost during the query');
+            const opts: SearchOptions = {
+              scope, filter, attributes, derefAliases: 'never', sizeLimit: 0, paged: { pageSize: PAGE_SIZE },
+              timeLimit: Math.max(1, Math.ceil(Math.min(cfg.ldap.requestTimeoutMs, d.remainingMs()) / 1000)),
+            };
+            const all: AdEntry[] = [];
+            // the generator ends after the page without a cookie: only then is the search known to be read to its end
+            for await (const page of client.searchPaginated(base, opts)) {
+              for (const e of page.searchEntries) all.push(toEntry(e));
+              if (all.length > budget) return { entries: all.slice(0, budget), more: true };
+              if (lost || !client.isBound) throw new ToolError('failed', 'source_unreachable', 'the connection to the controller was lost during the query');
+            }
+            return { entries: all, more: false };
           },
         };
         const out = await fn(session);

@@ -78,7 +78,7 @@ interface Env {
   call(name: string, args: Record<string, unknown>, who?: number): Promise<ToolResult>;
   tools: Record<string, ToolDef>;
   client: AdClient;
-  ops(): Array<{ dc: string; secure?: boolean; op: string; base?: string; filter?: FilterTree; attrs?: string[]; sizeLimit?: number }>;
+  ops(): Array<{ dc: string; secure?: boolean; op: string; base?: string; filter?: FilterTree; attrs?: string[]; sizeLimit?: number; paged?: { size: number; cookie: string } }>;
   close(): Promise<void>;
 }
 
@@ -152,6 +152,7 @@ const norm = (f: FilterTree): unknown => {
     case 'eq': return ['eq', f[1].toLowerCase(), f[2]];
     case 'sub': return ['sub', f[1].toLowerCase(), f[2], f[3], f[4]];
     case 'pres': return ['pres', f[1].toLowerCase()];
+    case 'ge': return ['ge', f[1].toLowerCase(), f[2]];
   }
 };
 const CLASS = [['eq', 'objectcategory', 'person'], ['eq', 'objectclass', 'user']];
@@ -971,4 +972,114 @@ test('a controller that waits for its turn to bind while the bind before it ends
     assert.equal(f.controllers.find((c) => c.controller === 'dc02')?.error, 'timeout');
     assert.equal(f.controllers.find((c) => c.controller === 'dc01')?.queried, true, 'the answer that came in is kept');
   } finally { await e.close(); }
+});
+
+// ---- rc.14 locked_accounts --------------------------------------------------------------------------------------------
+
+/** bob and erin locked (erin only on dc01 so far), alice's lockout time is still set but her lockout has passed */
+const lockouts = (dc: string, entries: FakeEntry[]) => {
+  const set = (sam: string, at: string, computed: string | null) => {
+    const e = entries.find((x) => x.dn === `CN=${sam},${STAFF}`)!;
+    e.attrs.lockoutTime = [ft(at)];
+    if (computed === null) delete e.attrs['msDS-User-Account-Control-Computed']; else e.attrs['msDS-User-Account-Control-Computed'] = [computed];
+  };
+  set('bob', '2026-12-27T01:00:00Z', '16');
+  set('alice', '2026-12-26T01:00:00Z', '0');
+  set('erin', '2026-12-27T02:00:00Z', dc === 'dc01' ? '16' : '0');
+};
+
+test('rc.14 locked_accounts: the PDC emulator is the reference; only the computed attribute says locked; latest lockout first', async () => {
+  const env = await setup({ tweak: lockouts });
+  try {
+    const r = await env.call('locked_accounts', {});
+    assert.equal(r.status, 'ok');
+    assert.deepEqual([r.count.value, r.count.precision], [2, 'exact']);
+    const s = fact(r);
+    assert.deepEqual([s.kind, s.reference, s.locked], ['locked_accounts_summary', 'dc01', 2]);
+    assert.deepEqual((s.controllers as any[]).map((c) => [c.controller, c.holdsPdcEmulator, c.lockoutTimeSet, c.lockedNow]), [['dc01', 'yes', 3, 2], ['dc02', 'no', 3, 1]]);
+    const rows = r.facts.slice(1) as any[];
+    assert.deepEqual(rows.map((x) => [x.sAMAccountName, x.lockoutTime, 'lockedOn' in x]), [['erin', '2026-12-27T02:00:00.000Z', false], ['bob', '2026-12-27T01:00:00.000Z', false]]);
+    assert.ok(r.limitations.some((x) => /read from the PDC emulator dc01/.test(x)));
+    // a fixed filter: no caller value is placed in it
+    const q = env.ops().find((o) => o.op === 'search' && o.filter && JSON.stringify(o.filter).includes('lockoutTime'))!;
+    assert.deepEqual(norm(q.filter!), ['and', [...CLASS, ['ge', 'lockouttime', '1']]]);
+    const one = await env.call('locked_accounts', { limit: 1 });
+    assert.deepEqual([(one.facts as any[]).length, one.count.value], [2, 2]);
+    assert.ok(one.limitations.some((x) => /2 accounts are locked; the 1 locked most recently are listed/.test(x)));
+  } finally { await env.close(); }
+});
+
+test('rc.14 locked_accounts: with the PDC emulator answering, an account another controller still shows locked is not listed', async () => {
+  // dup was unlocked on the PDC; dc02 has not caught up yet
+  const env = await setup({ tweak: (dc, entries) => { lockouts(dc, entries); const e = entries.find((x) => x.dn === `CN=dup,${STAFF}`); if (!e) throw new Error('no dup'); e.attrs.lockoutTime = [ft('2026-12-27T04:00:00Z')]; e.attrs['msDS-User-Account-Control-Computed'] = [dc === 'dc01' ? '0' : '16']; } });
+  try {
+    const r = await env.call('locked_accounts', {});
+    assert.deepEqual([r.status, r.count.value, r.count.precision], ['ok', 2, 'exact']);
+    assert.deepEqual((r.facts.slice(1) as any[]).map((x) => x.sAMAccountName), ['erin', 'bob']);
+  } finally { await env.close(); }
+});
+
+test('rc.14 locked_accounts: without the PDC emulator every answer is used and the count is a lower bound; an unknown state is not listed', async () => {
+  const env = await setup({ tweak: lockouts, down: ['dc01'] });
+  try {
+    const r = await env.call('locked_accounts', {});
+    assert.equal(r.status, 'partial');
+    assert.deepEqual([r.count.value, r.count.precision, fact(r).reference], [1, 'lower_bound', null]);
+    assert.deepEqual((r.facts.slice(1) as any[]).map((x) => [x.sAMAccountName, x.lockedOn]), [['bob', ['dc02']]]);
+    assert.ok(r.limitations.some((x) => /PDC emulator role did not answer or could not be identified/.test(x)));
+  } finally { await env.close(); }
+  const env2 = await setup({ tweak: (dc, entries) => { lockouts(dc, entries); const d = entries.find((x) => x.dn === `CN=dave,${STAFF}`)!; d.attrs.lockoutTime = [ft('2026-12-27T03:00:00Z')]; delete d.attrs['msDS-User-Account-Control-Computed']; } });
+  try {
+    const r = await env2.call('locked_accounts', {});
+    assert.deepEqual([r.count.value, r.count.precision], [2, 'lower_bound']);
+    assert.ok(!(r.facts as any[]).some((x) => x.sAMAccountName === 'dave'));
+    assert.ok(r.limitations.some((x) => /1 account\(s\) with a lockout time did not return the computed attribute/.test(x)));
+    assert.equal((await env2.call('locked_accounts', {}, 3)).status, 'denied');
+  } finally { await env2.close(); }
+});
+
+/** `k` accounts whose lockout passed long ago, then zed, locked, as the very last entry the controller returns */
+const oldThenZed = (k: number) => (dc: string, entries: FakeEntry[]) => {
+  lockouts(dc, entries);
+  const user = (sam: string, at: string, computed: string): FakeEntry => ({ dn: `CN=${sam},${STAFF}`, attrs: { objectClass: ['top', 'person', 'organizationalPerson', 'user'], objectCategory: ['person'], sAMAccountName: [sam], lockoutTime: [ft(at)], userAccountControl: ['512'], 'msDS-User-Account-Control-Computed': [computed] } });
+  for (let i = 0; i < k; i++) entries.push(user(`old${i}`, '2026-01-01T00:00:00Z', '0'));
+  entries.push(user('zed', '2026-12-27T05:00:00Z', '16'));
+};
+
+test('rc.14 locked_accounts (Codex P1-01): read page by page to the last page, whatever the controller limit; a cut is never exact', async () => {
+  // 3 + k + 1 accounts with a lockout time: 501 against a limit of 500, 1000 against 999, 1000 against 1000
+  for (const [k, cap] of [[497, 500], [996, 999], [996, 1000]] as const) {
+    const env = await setup({ tweak: oldThenZed(k), fake: () => ({ serverCap: cap }) });
+    try {
+      const r = await env.call('locked_accounts', {});
+      const tag = `${k + 4} accounts, limit ${cap}`;
+      assert.deepEqual([r.status, r.count.value, r.count.precision, r.coverage.source, r.coverage.truncated.byRows], ['ok', 3, 'exact', 'full', false], tag);
+      assert.deepEqual((r.facts.slice(1) as any[]).map((x) => x.sAMAccountName), ['zed', 'erin', 'bob'], tag);
+      const q = env.ops().filter((o) => o.op === 'search' && JSON.stringify(o.filter ?? '').includes('lockoutTime'));
+      assert.ok(q.length >= 2 && q.every((o) => o.sizeLimit === 0 && o.paged?.size === 500), tag + ' ' + JSON.stringify(q.map((o) => [o.sizeLimit, o.paged])));
+    } finally { await env.close(); }
+  }
+  // a controller that does not page and stops at its limit: its answer is an error, not a front part counted as the whole
+  const nopage = await setup({ tweak: oldThenZed(497), fake: (dc) => (dc === 'dc01' ? { serverCap: 500, paging: false } : {}) });
+  try {
+    const r = await nopage.call('locked_accounts', {});
+    assert.deepEqual([r.status, r.count.value, r.count.precision, fact(r).reference], ['partial', 2, 'lower_bound', null]);
+    assert.deepEqual((r.facts.slice(1) as any[]).map((x) => [x.sAMAccountName, x.lockedOn]), [['zed', ['dc02']], ['bob', ['dc02']]]);
+    assert.equal((fact(r).controllers as any[]).find((c) => c.controller === 'dc01').queried, false);
+  } finally { await nopage.close(); }
+  const nopageAll = await setup({ tweak: oldThenZed(497), fake: () => ({ serverCap: 500, paging: false }) });
+  try {
+    const r = await nopageAll.call('locked_accounts', {});
+    assert.equal(r.status, 'failed');
+    assert.ok(!(r.facts as any[]).some((x) => x.kind === 'locked_account'));
+  } finally { await nopageAll.close(); }
+  // more accounts with a lockout time than are read: a lower bound, and the result says so
+  const over = await setup({ tweak: oldThenZed(2000) });
+  try {
+    const r = await over.call('locked_accounts', {});
+    assert.equal(r.status, 'partial');
+    assert.deepEqual([r.count.precision, r.coverage.source, r.coverage.truncated.byRows], ['lower_bound', 'partial', true]);
+    assert.ok(!(r.facts as any[]).some((x) => x.sAMAccountName === 'zed'), 'zed is past the read budget');
+    assert.ok(r.limitations.some((x) => /more than 2000 accounts have a lockout time set in one OU that was read/.test(x)), r.limitations.join(' | '));
+  } finally { await over.close(); }
 });
