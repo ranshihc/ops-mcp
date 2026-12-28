@@ -399,6 +399,7 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
       title: 'User accounts locked out now',
       description: 'Which user accounts are locked out right now, with when each was locked. Every configured controller is asked; the one that holds the PDC emulator role is the reference for lockout. '
         + 'An account unlocks itself when the lockout duration has passed: this is the state now, not a history (account_events in the logs has past lockouts and what caused them). '
+        + 'Each account carries when it was locked, so this also tells whether an account was locked out recently, for the lockouts that have not ended yet, without depending on any log. '
         + `Lists at most ${cfg.maxRows} accounts, the latest lockout first.`,
       inputSchema: {
         domain: domainArg,

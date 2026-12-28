@@ -78,7 +78,10 @@ function staleExpr(view: ViewConfig): string {
 }
 
 function scopeAgg(view: ViewConfig): string {
-  return view.sync ? `(SELECT COALESCE(jsonb_agg(DISTINCT v.${id(view.sync.rowScopeField)}::text), '[]'::jsonb) FROM base v)` : `'[]'::jsonb`;
+  const s = view.sync;
+  if (!s?.rowScopeField) return `'[]'::jsonb`;
+  const key = s.rowKindField ? `jsonb_build_array(v.${id(s.rowKindField)}::text, v.${id(s.rowScopeField)}::text)` : `v.${id(s.rowScopeField)}::text`;
+  return `(SELECT COALESCE(jsonb_agg(DISTINCT ${key}), '[]'::jsonb) FROM base v)`;
 }
 
 export interface ListQuery { schema: string; viewId: string; view: ViewConfig; filters: Filter[]; select: string[]; orderBy?: { field: string; direction: 'asc' | 'desc' }; limit: number; offset: number; maxIn: number }
@@ -245,16 +248,36 @@ SELECT pg_catalog.now() AS snapshot, (SELECT count(*) FROM seg) AS total,
   };
 }
 
-export function syncSql(schema: string, view: ViewConfig, scopes: string[]): Statement {
+/** A sync scope as the rows of a view name it: its name, or [kind, name] when the scope is keyed by both. */
+/** A scope the matched rows name: by name, or by (kind, name); null where the row has no value. */
+export type ScopeKey = string | null | [string | null, string | null];
+
+export function syncSql(schema: string, view: ViewConfig, scopes: ScopeKey[]): Statement {
   const s = view.sync;
   if (!s) throw new Error('view has no sync config');
   const b = new Binds();
   const act = s.activeField ? `v.${id(s.activeField)}` : 'true';
-  // with no matched rows, the active scopes decide (a complete sync that found nothing is a complete "none")
-  const where = scopes.length ? `v.${id(s.scopeField)}::text = ANY(${b.add(scopes)}::text[])` : `${act}`;
+  const kind = s.kindField ? `v.${id(s.kindField)}::text` : null;
+  // the scopes the matched rows name; with no matched rows (or no scope column in the view), the active scopes decide
+  // (a complete sync that found nothing is a complete "none")
+  let involved = act;
+  if (scopes.length) {
+    const paired = s.rowKindField ? kind : null;
+    const named = paired
+      ? `(${kind}, v.${id(s.scopeField)}::text) IN (SELECT e->>0, e->>1 FROM jsonb_array_elements(${b.add(JSON.stringify(scopes))}::jsonb) e)`
+      : `v.${id(s.scopeField)}::text = ANY(${b.add(scopes.filter((x): x is string => typeof x === 'string'))}::text[])`;
+    // an active scope that has no row in the whole view is involved too: a source whose sync failed before it wrote
+    // any row must not leave the answer looking complete
+    const r = s.rowScopeField!;
+    const empty = `(${act} AND NOT EXISTS (SELECT 1 FROM ${id(schema)}.${id(view.object)} r WHERE r.${id(r)}::text = v.${id(s.scopeField)}::text${
+      paired ? ` AND r.${id(s.rowKindField!)}::text = ${paired}` : ''}))`;
+    involved = `(${named} OR ${empty})`;
+  }
+  // a scope filter narrows them to the scopes of one kind of source
+  const filter = s.scopeFilter ? ` AND v.${id(s.scopeFilter.field)}::text = ${b.add(s.scopeFilter.value)}` : '';
   return {
-    text: `SELECT v.${id(s.scopeField)}::text AS scope, v.${id(s.stateField)}::text AS state, v.${id(s.completedAtField)} AS completed_at, ${act} AS active
-FROM ${id(schema)}.${id(s.object)} v WHERE ${where}`,
+    text: `SELECT ${kind ? `${kind} AS kind, ` : ''}v.${id(s.scopeField)}::text AS scope, v.${id(s.stateField)}::text AS state, v.${id(s.completedAtField)} AS completed_at, ${act} AS active
+FROM ${id(schema)}.${id(s.object)} v WHERE ${involved}${filter}`,
     values: b.values,
   };
 }

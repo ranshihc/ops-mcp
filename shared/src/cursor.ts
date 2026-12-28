@@ -8,7 +8,9 @@ import { ToolError } from './errors.ts';
 interface Payload { c: string; t: string; q: string; o: number; e: number; k?: string }
 /** longest cursor accepted (a resume state makes cursors longer than a bare offset) */
 export const MAX_CURSOR = 4096;
-const invalid = () => new ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid');
+/** the description of every cursor parameter: models invent page numbers or offsets without it (rc.15) */
+export const CURSOR_HELP = 'only the exact nextCursor returned for the same query, with the other arguments unchanged; leave it out on the first call; when nextCursor is absent or null, do not invent one, and check status, coverage, truncation and limitations before saying the result is complete';
+const invalid = () => new ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid: pass exactly the nextCursor of the previous answer, or leave cursor out to start from the first page');
 
 export function queryHash(args: Record<string, unknown>): string {
   const { cursor: _ignored, ...rest } = args;
@@ -50,10 +52,10 @@ export class CursorCodec {
   decodeState(cursor: unknown, caller: string, tool: string, args: Record<string, unknown>, nowMs = Date.now()): { offset: number; state: Record<string, unknown> | null } {
     if (typeof cursor !== 'string' || cursor.length > MAX_CURSOR) throw invalid();
     const [body, sig] = cursor.split('.');
-    if (!body || !sig) throw new ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid');
+    if (!body || !sig) throw invalid();
     const want = Buffer.from(this.#sign(body));
     const got = Buffer.from(sig);
-    if (want.length !== got.length || !timingSafeEqual(want, got)) throw new ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid');
+    if (want.length !== got.length || !timingSafeEqual(want, got)) throw invalid();
     let p: Payload;
     try {
       p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Payload;

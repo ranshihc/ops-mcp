@@ -128,15 +128,18 @@ export function accountObserveBody(A: AccountEventsConfig, ask: { window: { star
 
 const shortName = (h: string): string => h.trim().toLowerCase().split('.')[0] as string;
 
+/** when a controller may hide lockouts, the directory still knows who is locked now (rc.15) */
+const DIRECTORY_HINT = 'who is locked out right now, and since when, is kept by the directory itself and does not depend on these logs: ask locked_accounts of the windows-ad service, when it is connected';
+
 /** a controller that sends no Security record hides the events it recorded: the coverage fact and its notes */
-function securityCoverage(pages: { observe: EsPage | null }, dcs: readonly string[]): { fact: Fact; notes: string[]; complete: boolean } {
+function securityCoverage(pages: { observe: EsPage | null }, dcs: readonly string[]): { fact: Fact; notes: string[]; complete: boolean; hidden: boolean } {
   const cov = hostCoverage(pages.observe, 'records');
   const seen = new Set((cov.rows ?? []).map((r) => shortName(String(r.host))));
   const silent = cov.complete ? dcs.filter((d) => !seen.has(d.toLowerCase())) : [];
   const notes: string[] = [];
   if (silent.length) notes.push(`${silent.join(', ')} sent no Security records in the window: events recorded only there are not in the answer`);
   if (!cov.complete) notes.push(`which hosts sent Security records is not fully known (${cov.reason}): a domain controller that sends no log would hide its events, and none is named as silent`);
-  return { fact: { kind: 'security_coverage', status: cov.status, complete: cov.complete, ...(cov.reason ? { reason: cov.reason } : {}), ...(cov.rows ? { hostsSendingRecords: cov.rows.length } : {}), ...(cov.complete ? { domainControllersWithoutRecords: silent } : {}) }, notes, complete: cov.complete };
+  return { fact: { kind: 'security_coverage', status: cov.status, complete: cov.complete, ...(cov.reason ? { reason: cov.reason } : {}), ...(cov.rows ? { hostsSendingRecords: cov.rows.length } : {}), ...(cov.complete ? { domainControllersWithoutRecords: silent } : {}) }, notes, complete: cov.complete, hidden: silent.length > 0 || !cov.complete };
 }
 
 // ------------------------------------------------------------ rc.14: lockouts and failed logons of every account
@@ -243,6 +246,7 @@ export function assembleAccountsEvents(A: AccountEventsConfig, ask: AccountsAsk,
     });
   }
   limitations.push(...cov.notes);
+  if (cov.hidden && ask.kinds.includes('lockout')) limitations.push(DIRECTORY_HINT);
   limitations.push(sourceCut ? 'accounts are grouped by the name in the event, in any domain, case aside; ordered by events among the names read' : 'accounts are grouped by the name in the event, in any domain, case aside; most events first');
   if (unattributed > 0) limitations.push(`${unattributed} of the ${total} events name no account: they are in the counts per kind but under no account in the list`);
   if (groupingOff) limitations.push(`the accounts found cover ${grouped} records and the search found ${total}: the list may miss events`);
@@ -367,6 +371,7 @@ export function assembleAccountEvents(A: AccountEventsConfig, ask: AccountEventA
   const cov = securityCoverage(pages, dcs);
   facts.push(cov.fact);
   limitations.push(...cov.notes);
+  if (cov.hidden && ask.kinds.includes('lockout')) limitations.push(DIRECTORY_HINT);
   facts.push(...shown);
   if (upn) limitations.push(`The suffix of ${identity} is not a Windows domain name, so no event can be confirmed as that identity: ${total} events of the account named ${ask.account.name} in any domain are listed as same-name events and not counted (the count is a lower bound)`);
   else if (lockoutUnchecked && ask.kinds.includes('lockout')) limitations.push(`a lockout names the computer that caused it where the domain would be, so its domain cannot be checked: lockouts of any account named ${ask.account.name} are listed as same-name events and not counted`);

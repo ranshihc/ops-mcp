@@ -23,6 +23,8 @@ Filters: `{ "field": ..., "op": "eq" | "in" | "contains" | "gt" | "gte" | "lt" |
 
 An inventory is a record, not the live world. Each result says how complete the record is: from a configured sync-status table (`views.<id>.sync`: the last complete sync of every scope involved, within `withinDays`), or from `declaredCompleteness` when there is none. Records older than `freshness.staleDays` are counted and reported.
 
+The scopes involved are the ones the matched rows name (`rowScopeField`, and `rowKindField` with `kindField` when a scope is keyed by a kind of source and a name, such as platform and scope), plus every active scope that has no row in the view at all, so a source whose sync failed before it wrote anything does not look complete. With no matched row, every active scope decides. A view without a scope column leaves `rowScopeField` out and sets `scopeFilter` (for example `{"field": "platform", "value": "esxi"}`): the active scopes that match decide. A scope that rows name but the status does not know, or rows that name no scope, make the coverage `unknown`. A full answer says when each involved scope last completed, oldest first; a failed or out-of-date scope keeps its last complete time in the reason.
+
 <a id="identity"></a>
 ## One asset or several
 

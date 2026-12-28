@@ -23,6 +23,8 @@
 
 清冊是紀錄，不是即時的現況。每個結果都說明紀錄有多完整：有設定同步狀態表時（`views.<id>.sync`），看每個相關範圍最後一次完整同步是否在 `withinDays` 天內；沒有同步狀態時用 `declaredCompleteness`。超過 `freshness.staleDays` 沒確認的紀錄會被計數並回報。
 
+相關範圍是符合條件的列所標的範圍（`rowScopeField`；範圍由來源種類加名稱決定時，例如平台加範圍，再加 `rowKindField` 與 `kindField`），再加上在這個 view 裡完全沒有列的 active 範圍，這樣同步在寫入任何資料前就失敗的來源不會看起來是完整的。沒有符合的列時，由所有 active 範圍決定。沒有範圍欄位的 view 不設 `rowScopeField`，改設 `scopeFilter`（例如 `{"field": "platform", "value": "esxi"}`），由符合條件的 active 範圍決定。列標了同步狀態裡沒有的範圍，或有列沒有標範圍，涵蓋就是 `unknown`。完整時，原因會依舊到新列出每個相關範圍最後一次完整同步的時間；失敗或過期的範圍也會在原因裡附上它最後一次完整同步的時間。
+
 <a id="identity"></a>
 ## 一台資產還是好幾台
 

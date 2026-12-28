@@ -3,7 +3,7 @@
 from .audit import Audit, summarize_args
 from .authz import Caller, authenticate, glob_match, sha256_hex, to_caller
 from .config import CallerConfig, CommonConfig, Strict, is_loopback_host, load_config, read_secret_file
-from .cursor import CursorCodec, query_hash, stable_json
+from .cursor import CURSOR_HELP, CursorCodec, query_hash, stable_json
 from .errors import ToolError
 from .params import ParsedWindow, int_in_range, is_ipv4, name_or_ip, one_of, plain_text, time_window
 from .redact import Redacted, redact_text
@@ -30,7 +30,7 @@ from .result import (
 from .server import App, Runtime, ServerOptions, ToolContext, ToolDef, make_runtime, run_tool, serve, serve_in_thread
 
 __all__ = [
-    'App', 'Audit', 'Caller', 'CallerConfig', 'CommonConfig', 'CursorCodec', 'ParsedWindow', 'Redacted', 'Runtime',
+    'CURSOR_HELP', 'App', 'Audit', 'Caller', 'CallerConfig', 'CommonConfig', 'CursorCodec', 'ParsedWindow', 'Redacted', 'Runtime',
     'ServerOptions', 'Strict', 'ToolContext', 'ToolDef', 'ToolError', 'ToolResult', 'authenticate', 'base_result',
     'byte_size', 'error_result', 'exact_count', 'fit_built', 'fit_page', 'fit_to_bytes', 'glob_match', 'int_in_range', 'is_ipv4',
     'is_loopback_host', 'iso_ms', 'load_config', 'lower_bound_count', 'make_runtime', 'name_or_ip', 'no_truncation',

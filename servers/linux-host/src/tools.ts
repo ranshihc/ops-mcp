@@ -4,6 +4,7 @@
 // A call reads its hosts at the same time and one host failing does not hide the others.
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { CURSOR_HELP } from '../../../shared/src/cursor.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { oneOf, plainText, timeWindow } from '../../../shared/src/params.ts';
 import {
@@ -29,7 +30,7 @@ const MORE_NOTE = 'nextCursor reads the hosts of this question that were not rea
 const hostsInput = {
   hosts: z.array(z.string().max(63)).min(1).max(500).optional().describe('registered host names; or give group'),
   group: z.string().max(63).optional().describe('a registered group of hosts; or give hosts'),
-  cursor: z.string().max(4096).optional().describe('nextCursor of the previous call of the same question'),
+  cursor: z.string().max(4096).optional().describe(CURSOR_HELP),
 };
 
 const hashNames = (names: string[]) => createHash('sha256').update(names.join('\n')).digest('base64url').slice(0, 22);

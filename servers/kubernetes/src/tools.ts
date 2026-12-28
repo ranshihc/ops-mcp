@@ -2,6 +2,7 @@
 // The cluster and namespace come from configuration and the caller's grants; the model only picks values, which are checked
 // here (names by their Kubernetes syntax, enums, ranges). Queries are built by the program from fixed read calls (client.ts).
 import { z } from 'zod';
+import { CURSOR_HELP } from '../../../shared/src/cursor.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { intInRange, oneOf, timeWindow } from '../../../shared/src/params.ts';
 import { redactText } from '../../../shared/src/redact.ts';
@@ -87,7 +88,7 @@ export function kubeTools(cfg: KubeConfig, api: KubeApi): ToolDef[] {
   const clusterList = Object.entries(cfg.clusters).map(([k, c]) => `${k} (${c.description})`).join('; ');
   const clusterParam = z.string().max(41).optional().describe(clusterNames.length === 1 ? 'cluster name (optional: there is only one)' : 'cluster name');
   const limitParam = z.number().int().min(1).max(cfg.maxRows).optional().describe(`most rows per page (default ${cfg.maxRows})`);
-  const cursorParam = z.string().max(4096).optional().describe('nextCursor of the previous page');
+  const cursorParam = z.string().max(4096).optional().describe(CURSOR_HELP);
 
   function pickCluster(arg: unknown): string {
     if (arg === undefined) {

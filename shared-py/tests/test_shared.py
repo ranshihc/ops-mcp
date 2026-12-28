@@ -12,6 +12,7 @@ from helpers import TOKEN_ALL, TOKEN_LIMITED, assert_schema, common_config, temp
 from pydantic import ValidationError
 
 from ops_mcp_shared import (
+    CURSOR_HELP,
     CommonConfig,
     CursorCodec,
     ToolDef,
@@ -253,6 +254,18 @@ def test_cursor_round_trip_expiry_other_caller_tool_query_tampering() -> None:
     assert code(lambda: c.decode('ünïcode.x', 'all', 'list_assets', args, 2000)) == 'cursor_invalid'
     with pytest.raises(ValueError):
         CursorCodec('short', 600)
+
+
+def test_cursor_help_and_invalid_message_match_the_typescript_wording() -> None:
+    # a missing nextCursor says only that there is no next page, never that everything was read (rc.15, Codex P1-02)
+    assert CURSOR_HELP == ('only the exact nextCursor returned for the same query, with the other arguments unchanged; leave it out '
+                           'on the first call; when nextCursor is absent or null, do not invent one, and check status, coverage, '
+                           'truncation and limitations before saying the result is complete')
+    c = CursorCodec('k' * 32, 600)
+    with pytest.raises(ToolError) as e:
+        c.decode('garbage', 'all', 'list_assets', {'view': 'vms'}, 2000)
+    assert e.value.message == ('cursor is not valid: pass exactly the nextCursor of the previous answer, '
+                               'or leave cursor out to start from the first page')
 
 
 def test_cursor_is_the_typescript_format() -> None:

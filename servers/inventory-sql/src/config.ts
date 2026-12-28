@@ -11,8 +11,16 @@ const fields = z.record(ident, fieldType).refine((f) => Object.keys(f).length > 
 const syncSchema = z.object({
   /** the sync-status table or view */
   object: ident,
-  /** column of the inventory view that names the sync scope of a row */
-  rowScopeField: ident,
+  /** column of the inventory view that names the sync scope of a row; leave it out when the view has no such column */
+  rowScopeField: ident.optional(),
+  /** only the sync scopes whose column equals this value are involved (e.g. platform = esxi): for a view whose rows
+   *  carry no scope but are written by the syncs of one kind of source */
+  scopeFilter: z.object({ field: ident, value: z.string().min(1).max(64) }).strict().optional(),
+  /** when a scope is named by a kind of source and a name (e.g. platform + scope): the column of the sync-status object
+   *  that holds the kind (it also names the scopes in the reason), and the column of the view that holds it (rows are
+   *  then matched by kind and name; needs kindField and rowScopeField) */
+  rowKindField: ident.optional(),
+  kindField: ident.optional(),
   /** columns of the sync-status object */
   scopeField: ident,
   stateField: ident,
@@ -21,7 +29,8 @@ const syncSchema = z.object({
   activeField: ident.optional(),
   /** a scope whose last complete sync is older than this is "partial" */
   withinDays: z.number().int().min(1).max(365).default(3),
-}).strict();
+}).strict().refine((s) => !s.rowKindField || !!s.kindField, 'rowKindField needs kindField')
+  .refine((s) => !s.rowKindField || !!s.rowScopeField, 'rowKindField needs rowScopeField');
 
 export const viewSchema = z.object({
   object: ident,

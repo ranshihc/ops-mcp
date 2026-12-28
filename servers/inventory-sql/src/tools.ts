@@ -1,5 +1,7 @@
 // inventory-sql tools: asset registry lookups over deployer-configured PostgreSQL views (read only).
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { CURSOR_HELP } from '../../../shared/src/cursor.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { nameOrIp, plainText, timeWindow } from '../../../shared/src/params.ts';
 import {
@@ -8,7 +10,7 @@ import {
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import type { InventoryConfig, ViewConfig } from './config.ts';
 import type { Db, Row, RunStatement } from './db.ts';
-import { countSql, HISTORY_CANDIDATES, HISTORY_PERIOD_ROWS, historySql, listSql, relationSql, resolveSql, syncSql, type Filter } from './sql.ts';
+import { countSql, HISTORY_CANDIDATES, HISTORY_PERIOD_ROWS, historySql, listSql, relationSql, resolveSql, syncSql, type Filter, type ScopeKey } from './sql.ts';
 
 const SYSTEM = 'postgresql';
 const SCOPE = 'views';
@@ -52,8 +54,30 @@ function syncSummary(unknown: string[], bad: string[]): string {
   return `${all.length} sync scopes are not complete (${kinds}); for example: ${all.slice(0, SYNC_DETAILS).join('; ')}; ${all.length - SYNC_DETAILS} more not listed`;
 }
 
+/** When each involved scope last completed, oldest first (the answer is as old as its oldest scope); when many, the
+ *  first few and how many more, all of them later. */
+const days = (n: number) => (n === 1 ? '1 day' : `${n} days`);
+function syncTimes(done: { scope: string; at: string }[]): string {
+  const all = [...done].sort((x, y) => x.at.localeCompare(y.at) || x.scope.localeCompare(y.scope)).map((d) => `${d.scope} at ${d.at}`);
+  if (all.length <= SYNC_DETAILS) return all.join(', ');
+  return `${all.slice(0, SYNC_DETAILS).join(', ')} and ${all.length - SYNC_DETAILS} more scopes, all later`;
+}
+
+/** The identity of a scope: its full kind and name, never shortened or trimmed. */
+const scopeKey = (k: unknown, n: unknown) => JSON.stringify([k == null || k === '' ? null : String(k), n == null ? null : String(n)]);
+/** A scope as the reader sees it: kind and name, each shortened when long. A shortened part ends with "…#" and a short
+ *  digest of the full value, and a name with surrounding spaces or control characters is quoted, so two different scopes
+ *  never read the same. */
+function scopePart(v: unknown, max: number): string {
+  const s = String(v);
+  const shown = s.length > max ? `${s.slice(0, max)}…#${createHash('sha256').update(s).digest('hex').slice(0, 8)}` : s;
+  // eslint-disable-next-line no-control-regex
+  return /^\s|\s$|[\u0000-\u001f\u007f]/.test(s) ? JSON.stringify(shown) : shown;
+}
+const scopeLabel = (k: unknown, n: unknown) => [k == null || k === '' ? '' : scopePart(k, 32), n == null ? '' : scopePart(n, 64)].filter(Boolean).join(' ');
+
 /** Completeness of the registry itself (not of the real world): from the sync status when configured. */
-export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: number): { source: CoverageSource; reason: string } {
+export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: number, requested: ScopeKey[] = []): { source: CoverageSource; reason: string } {
   const s = view.sync;
   if (!s) {
     return { source: view.declaredCompleteness, reason: view.completenessNote ?? (view.declaredCompleteness === 'full'
@@ -61,19 +85,31 @@ export function syncCompleteness(view: ViewConfig, rows: Row[], snapshotMs: numb
       : 'this inventory does not record whether it is complete; values are as recorded, not live') };
   }
   if (!rows.length) return { source: 'unknown', reason: 'no active sync scope is recorded, so completeness cannot be confirmed' };
-  const unknown: string[] = [], bad: string[] = [];
+  const unknown: string[] = [], bad: string[] = [], done: { scope: string; at: string }[] = [];
+  // scopes are compared by their full values (kind and name as the database holds them); label is only for the reader
+  const known = new Set(rows.map((r) => scopeKey(r.kind, r.scope))), knownNames = new Set(rows.map((r) => scopeKey(null, r.scope)));
+  // a scope that rows name but the sync status does not know is not confirmed (rows name it by kind and name, or by name)
+  for (const k of requested) {
+    const paired = Array.isArray(k);
+    const [kd, nm] = paired ? k : [null, k];
+    if (nm == null || nm === '') { unknown.push(`${kd ? `some ${scopeLabel(null, kd)} rows` : 'some rows'} name no sync scope`); continue; }
+    if (paired && (kd == null || kd === '')) { unknown.push(`some rows of scope ${scopeLabel(null, nm)} name no kind of source`); continue; }
+    if (!(paired ? known : knownNames).has(scopeKey(paired ? kd : null, nm))) unknown.push(`scope ${scopeLabel(kd, nm)} has no sync record`);
+  }
   for (const r of rows) {
-    const scope = String(r.scope ?? '').slice(0, 64);
-    if (!scope || r.state == null) { unknown.push(`scope ${scope || '(none)'} has no sync record`); continue; }
+    const scope = scopeLabel(r.kind, r.scope);
+    if (r.scope == null || r.scope === '' || r.state == null) { unknown.push(`scope ${r.scope == null || r.scope === '' ? '(none)' : scope} has no sync record`); continue; }
     if (r.active === false) { unknown.push(`scope ${scope} is no longer synced`); continue; }
-    if (String(r.state) !== s.successValue) { bad.push(`scope ${scope}: last sync ended as "${String(r.state).slice(0, 40)}"`); continue; }
-    const done = iso(r.completed_at);
-    if (!done) { unknown.push(`scope ${scope} has no complete sync`); continue; }
-    if (snapshotMs - Date.parse(done) > s.withinDays * 86_400_000) bad.push(`scope ${scope}: no complete sync for more than ${s.withinDays} days`);
+    const at = iso(r.completed_at);
+    const last = at ? ` (last complete sync ${at})` : '';
+    if (String(r.state) !== s.successValue) { bad.push(`scope ${scope}: last sync ended as "${String(r.state).slice(0, 40)}"${last}`); continue; }
+    if (!at) { unknown.push(`scope ${scope} has no complete sync`); continue; }
+    if (snapshotMs - Date.parse(at) > s.withinDays * 86_400_000) { bad.push(`scope ${scope}: no complete sync for more than ${days(s.withinDays)}${last}`); continue; }
+    done.push({ scope, at });
   }
   if (unknown.length) return { source: 'unknown', reason: syncSummary(unknown, bad) };
   if (bad.length) return { source: 'partial', reason: syncSummary([], bad) };
-  return { source: 'full', reason: `every involved sync scope completed within ${s.withinDays} days; values are as of the last sync, not live` };
+  return { source: 'full', reason: `every involved sync scope completed within ${days(s.withinDays)}; last complete sync: ${syncTimes(done)}; values are as of the last sync, not live` };
 }
 
 function viewFor(cfg: InventoryConfig, ctx: ToolContext, viewId: unknown): [string, ViewConfig] {
@@ -92,8 +128,9 @@ function filtersOf(input: unknown, max: number): Filter[] {
 
 async function withSync(run: RunStatement, cfg: InventoryConfig, view: ViewConfig, scopesJson: unknown, snapshotMs: number) {
   if (!view.sync) return syncCompleteness(view, [], snapshotMs);
-  const scopes = Array.isArray(scopesJson) ? scopesJson.map(String) : [];
-  return syncCompleteness(view, await run(syncSql(cfg.schema, view, scopes)), snapshotMs);
+  const scopes: ScopeKey[] = Array.isArray(scopesJson)
+    ? scopesJson.map((x): ScopeKey => (Array.isArray(x) ? [x[0] == null ? null : String(x[0]), x[1] == null ? null : String(x[1])] : x == null ? null : String(x))) : [];
+  return syncCompleteness(view, await run(syncSql(cfg.schema, view, scopes)), snapshotMs, scopes);
 }
 
 /** The deployer's sentences for the noted values a result filters on or holds (in its rows or group keys), each once:
@@ -277,7 +314,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         fields: z.array(z.string().max(63)).max(50).optional().describe(fieldsHelp),
         order_by: z.object({ field: z.string().max(63), direction: z.enum(['asc', 'desc']) }).strict().optional(),
         limit: z.number().int().min(1).max(1000).optional().describe(`rows per page, default ${L.defaultRows}, at most ${L.maxRows}`),
-        cursor: z.string().max(1024).optional(),
+        cursor: z.string().max(1024).optional().describe(CURSOR_HELP),
       },
       async handler(args, ctx) {
         const [viewId, view] = viewFor(cfg, ctx, args.view);

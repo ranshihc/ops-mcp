@@ -19,6 +19,9 @@ from typing import Any
 
 from .errors import ToolError
 
+# the description of every cursor parameter: models invent page numbers or offsets without it (rc.15)
+CURSOR_HELP = 'only the exact nextCursor returned for the same query, with the other arguments unchanged; leave it out on the first call; when nextCursor is absent or null, do not invent one, and check status, coverage, truncation and limitations before saying the result is complete'
+
 
 def _b64url(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode('ascii').rstrip('=')
@@ -42,7 +45,7 @@ def query_hash(args: dict[str, Any]) -> str:
 
 
 def _invalid() -> ToolError:
-    return ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid')
+    return ToolError('invalid_param', 'cursor_invalid', 'cursor is not valid: pass exactly the nextCursor of the previous answer, or leave cursor out to start from the first page')
 
 
 def _safe_int(v: Any) -> bool:
