@@ -5,7 +5,7 @@
 // and a list of iLOs longer than one call may read, are continued by calling again with nextCursor (same arguments).
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { MAX_CURSOR } from '../../../shared/src/cursor.ts';
+import { CURSOR_HELP, MAX_CURSOR } from '../../../shared/src/cursor.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { intInRange, plainText, timeWindow, type ParsedWindow } from '../../../shared/src/params.ts';
 import { redactText } from '../../../shared/src/redact.ts';
@@ -48,7 +48,7 @@ const windowInput = z.object({
   start: z.string().max(40).optional().describe('ISO 8601 with zone'),
   end: z.string().max(40).optional().describe('ISO 8601 with zone'),
 }).strict();
-const cursorArg = z.string().max(MAX_CURSOR).optional().describe('nextCursor of the previous answer: reads the rest of the same question (repeat the other arguments unchanged)');
+const cursorArg = z.string().max(MAX_CURSOR).optional().describe(CURSOR_HELP);
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);

@@ -19,6 +19,7 @@ from typing import Any
 import anyio
 
 from ops_mcp_shared import (
+    CURSOR_HELP,
     Caller,
     ToolContext,
     ToolDef,
@@ -1056,7 +1057,7 @@ class Tools:
     def defs(self) -> list[ToolDef]:
         vm = _str('VM name, FQDN, guest host name, IPv4 address, VM id (vm-123) or instance UUID')
         limit = {'type': 'integer', 'minimum': 1, 'maximum': self.cfg.maxPageRows, 'description': 'rows per page'}
-        cursor = _str('nextCursor of the previous page (same arguments otherwise)', 1024)
+        cursor = _str(CURSOR_HELP, 1024)
         t = self.cfg.toolTimeoutMs
         mk = lambda name, title, desc, schema, fn: ToolDef(  # noqa: E731
             name=name, title=title, description=desc, input_schema=schema, system=SYSTEM, timeout_ms=t, handler=self._guard(fn))

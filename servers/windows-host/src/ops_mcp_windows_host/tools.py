@@ -22,6 +22,7 @@ from typing import Any
 import anyio
 
 from ops_mcp_shared import (
+    CURSOR_HELP,
     ToolContext,
     ToolDef,
     ToolError,
@@ -91,7 +92,7 @@ HOSTS_INPUT: dict[str, Any] = {
     'hosts': {'type': 'array', 'items': {'type': 'string', 'minLength': 1, 'maxLength': 63}, 'minItems': 1, 'maxItems': 500,
               'description': 'registered host names; or give group'},
     'group': _str_schema('a registered group of hosts; or give hosts', 63),
-    'cursor': _str_schema('nextCursor of the previous call of the same question', 4096),
+    'cursor': _str_schema(CURSOR_HELP, 4096),
 }
 WINDOW_SCHEMA: dict[str, Any] = {
     'type': 'object', 'additionalProperties': False,

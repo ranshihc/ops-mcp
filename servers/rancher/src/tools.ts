@@ -1,6 +1,7 @@
 // rancher tools (read only): clusters, projects, nodes and the health picture of one cluster, read from the Rancher v3 API.
 // A caller's scope is the set of cluster names it may read (scope kind "clusters"); the model only picks a cluster by name.
 import { z } from 'zod';
+import { CURSOR_HELP } from '../../../shared/src/cursor.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { intInRange, plainText } from '../../../shared/src/params.ts';
 import {
@@ -20,7 +21,7 @@ export function rancherTools(cfg: RancherConfig, api: RancherApi): ToolDef[] {
   const texts: Texts = { enabled: cfg.sourceText, maxBytes: cfg.messageBytes };
   const init = (ctx: ToolContext, a: string) => ({ requestId: ctx.requestId, system: SYSTEM, api: `${API} ${a}` });
   const limitParam = z.number().int().min(1).max(cfg.maxRows).optional().describe(`most rows per page (default ${cfg.maxRows})`);
-  const cursorParam = z.string().max(4096).optional().describe('nextCursor of the previous page');
+  const cursorParam = z.string().max(4096).optional().describe(CURSOR_HELP);
   const clusterParam = z.string().max(253).describe('cluster name as listed by clusters');
 
   function anyCluster(ctx: ToolContext): void {

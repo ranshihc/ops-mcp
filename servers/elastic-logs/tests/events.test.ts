@@ -455,6 +455,27 @@ test('rc.14 account_events without account: lockouts and failed logons of every 
     const lock = await env.call('account_events', { window: JAN, kinds: ['lockout'] });
     assert.deepEqual(of(lock, 'account_event_account').map((x) => [x.account, x.lockouts, 'failedLogons' in x]), [['jdoe', 3, false]]);
     assert.equal(lock.count.value, 3);
+    // rc.15: a silent controller may hide lockouts, so the answer points at the directory; failed logons alone do not
+    const hint = (x: string) => /locked out right now, and since when, is kept by the directory itself.*locked_accounts of the windows-ad service/.test(x);
+    assert.equal(lock.limitations.filter(hint).length, 1);
+    assert.equal(r.limitations.filter(hint).length, 1);
+    const failed = await env.call('account_events', { window: JAN, kinds: ['failed_logon'] });
+    assert.ok(!failed.limitations.some(hint));
+    const one1 = await env.call('account_events', { account: 'jdoe', window: JAN, kinds: ['lockout'] });
+    assert.equal(one1.limitations.filter(hint).length, 1);
+    const one2 = await env.call('account_events', { account: 'jdoe', window: JAN, kinds: ['password_change'] });
+    assert.ok(!one2.limitations.some(hint));
+  } finally { await env.close(); }
+});
+
+test('rc.15 account_events: no pointer to the directory when every controller sent its log', async () => {
+  const env = await setup([...securityDocs(), secDoc({ time: T(13), host: 'dc03', code: '4625', target: 'asmith', status: '0xc000006a' })], { events: null });
+  try {
+    for (const args of [{ window: JAN, kinds: ['lockout'] }, { account: 'jdoe', window: JAN }]) {
+      const r = await env.call('account_events', args);
+      assert.deepEqual(one(r, 'security_coverage').domainControllersWithoutRecords, []);
+      assert.ok(!r.limitations.some((x) => /kept by the directory itself/.test(x)), JSON.stringify(args));
+    }
   } finally { await env.close(); }
 });
 

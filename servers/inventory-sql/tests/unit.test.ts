@@ -4,12 +4,13 @@ import { z } from 'zod';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { listSql, countSql, resolveSql, historySql } from '../src/sql.ts';
+import { listSql, countSql, resolveSql, historySql, syncSql } from '../src/sql.ts';
 import { inventoryConfigSchema } from '../src/config.ts';
 import { inventoryTools, syncCompleteness, valueNotesFor } from '../src/tools.ts';
 import type { Db, Row } from '../src/db.ts';
 import { mapDbError } from '../src/db.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
+import { CURSOR_HELP } from '../../../shared/src/cursor.ts';
 import { toCaller } from '../../../shared/src/authz.ts';
 import { makeRuntime, runTool } from '../../../shared/src/server.ts';
 import { assertSchema, commonConfig, tempDir } from '../../../shared/tests/helpers.ts';
@@ -217,6 +218,134 @@ test('sync completeness: full, partial, unknown', () => {
   assert.equal(syncCompleteness(vms, [{ scope: 'c', state: null }], now).source, 'unknown');
   assert.equal(syncCompleteness(vms, [], now).source, 'unknown');
   assert.equal(syncCompleteness(cfg.views.hosts!, [], now).source, 'full');
+});
+
+test('the cursor is described as the previous nextCursor only, and an invented one is refused saying so (rc.15)', async () => {
+  const t = inventoryTools(cfg, fakeDb(() => [])).find((x) => x.name === 'list_assets')!;
+  assert.equal((t.inputSchema as Record<string, z.ZodType>).cursor!.description, CURSOR_HELP);
+  // a missing nextCursor says only that there is no next page, never that everything was read (Codex P1-02)
+  assert.match(CURSOR_HELP, /only the exact nextCursor returned for the same query/);
+  assert.match(CURSOR_HELP, /do not invent one, and check status, coverage, truncation and limitations before saying the result is complete/);
+  assert.doesNotMatch(CURSOR_HELP, /already read|everything/);
+  const r = await runTool(t, { view: 'vms', cursor: '10' }, toCaller(cfg.common.callers[0]!), cfg.common, makeRuntime(cfg.common));
+  assert.deepEqual([r.status, r.reason?.code], ['invalid_param', 'cursor_invalid']);
+  assert.match(String(r.reason?.message), /pass exactly the nextCursor of the previous answer, or leave cursor out/);
+});
+
+test('sync completeness says when each scope last completed (rc.15)', () => {
+  const now = Date.parse('2026-01-10T00:00:00Z');
+  const row = (scope: string, at: string | null, state = 'success') => ({ scope, state, completed_at: at, active: true });
+  // oldest first, so the answer can say how old its oldest part is
+  assert.equal(syncCompleteness(vms, [row('b', '2026-01-09T23:10:00Z'), row('a', '2026-01-09T23:00:00.000Z')], now).reason,
+    'every involved sync scope completed within 3 days; last complete sync: a at 2026-01-09T23:00:00.000Z, b at 2026-01-09T23:10:00.000Z; values are as of the last sync, not live');
+  assert.match(syncCompleteness({ ...vms, sync: { ...vms.sync!, withinDays: 1 } }, [row('a', '2026-01-09T23:00:00Z')], now).reason, /completed within 1 day; last/);
+  const many = Array.from({ length: 7 }, (_, i) => row(`s${i}`, `2026-01-09T0${i}:00:00Z`)).reverse();
+  assert.match(syncCompleteness(vms, many, now).reason, /last complete sync: s0 at 2026-01-09T00:00:00\.000Z, s1 at .*, s4 at 2026-01-09T04:00:00\.000Z and 2 more scopes, all later;/);
+  // a failed or out-of-date scope keeps its last complete time; one that never completed has none
+  assert.equal(syncCompleteness(vms, [row('a', '2026-01-08T00:00:00Z', 'failed')], now).reason, 'scope a: last sync ended as "failed" (last complete sync 2026-01-08T00:00:00.000Z)');
+  assert.equal(syncCompleteness(vms, [row('a', null, 'failed')], now).reason, 'scope a: last sync ended as "failed"');
+  assert.equal(syncCompleteness(vms, [row('a', '2026-01-01T00:00:00Z')], now).reason, 'scope a: no complete sync for more than 3 days (last complete sync 2026-01-01T00:00:00.000Z)');
+  assert.equal(syncCompleteness(vms, [row('a', null)], now).source, 'unknown');
+});
+
+test('sync scopes keyed by kind and name; a named scope the status does not know; sources with no rows are involved (rc.15)', () => {
+  const now = Date.parse('2026-01-10T00:00:00Z');
+  const ok = { scope: 'a', state: 'success', completed_at: '2026-01-09T00:00:00Z', active: true };
+  // rows name scope b, the status knows only a: b is not confirmed
+  assert.deepEqual([syncCompleteness(vms, [ok], now, ['a', 'b']).source, syncCompleteness(vms, [ok], now, ['a', 'b']).reason], ['unknown', 'scope b has no sync record']);
+  // kind + name: the label carries the kind, and the same name under another kind is another scope
+  const kv = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: { ...cfg.views.vms!.sync!, rowKindField: 'cluster', kindField: 'kind' } } } }).views.vms!;
+  assert.equal(syncCompleteness(kv, [{ ...ok, kind: 'esxi' }], now, [['esxi', 'a']]).source, 'full');
+  assert.match(syncCompleteness(kv, [{ ...ok, kind: 'esxi' }], now, [['esxi', 'a']]).reason, /last complete sync: esxi a at /);
+  assert.equal(syncCompleteness(kv, [{ ...ok, kind: 'esxi' }], now, [['nutanix', 'a']]).reason, 'scope nutanix a has no sync record');
+  // rows that name no scope cannot be confirmed
+  assert.equal(syncCompleteness(kv, [{ ...ok, kind: 'esxi' }], now, [['esxi', 'a'], ['nutanix', '']]).reason, 'some nutanix rows name no sync scope');
+  assert.equal(syncCompleteness(vms, [ok], now, ['a', '']).reason, 'some rows name no sync scope');
+  const st = syncSql('inv', kv, [['esxi', "a'; --"]]);
+  assert.match(st.text, /^SELECT v\.kind::text AS kind, v\.scope::text AS scope/);
+  assert.match(st.text, /\(v\.kind::text, v\.scope::text\) IN \(SELECT e->>0, e->>1 FROM jsonb_array_elements\(\$1::jsonb\) e\)/);
+  assert.match(st.text, /OR \(v\.active AND NOT EXISTS \(SELECT 1 FROM inv\.v_vms r WHERE r\.scope::text = v\.scope::text AND r\.cluster::text = v\.kind::text\)\)/);
+  assert.ok(!st.text.includes("a'; --")); assert.deepEqual(st.values, [JSON.stringify([['esxi', "a'; --"]])]);
+  // without kinds the names are a text array, and a source with no rows is still involved
+  const plain = syncSql('inv', vms, ['a']);
+  assert.match(plain.text, /v\.scope::text = ANY\(\$1::text\[\]\) OR \(v\.active AND NOT EXISTS \(SELECT 1 FROM inv\.v_vms r WHERE r\.scope::text = v\.scope::text\)\)/);
+  // with no matched row the active scopes decide, as before
+  assert.match(syncSql('inv', vms, []).text, /WHERE v\.active$/);
+  // the row's kind needs the status's kind; the status's kind alone only names the scopes
+  assert.throws(() => inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: { ...cfg.views.vms!.sync!, rowKindField: 'cluster' } } } }));
+  const ko = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: { ...cfg.views.vms!.sync!, kindField: 'kind' } } } }).views.vms!;
+  assert.match(syncSql('inv', ko, ['a']).text, /v\.kind::text AS kind, .*v\.scope::text = ANY\(\$1::text\[\]\)/s);
+  assert.match(syncCompleteness(ko, [{ ...ok, kind: 'esxi' }], now, ['a']).reason, /^every involved .*last complete sync: esxi a at /);
+  assert.equal(syncCompleteness(ko, [{ ...ok, kind: 'esxi' }], now, ['b']).reason, 'scope b has no sync record');
+});
+
+test('sync without a scope column: the scope filter picks the scopes of one kind of source (rc.15)', async () => {
+  const hc = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, hosts: { ...cfg.views.hosts!, declaredCompleteness: 'unknown',
+    sync: { object: 'sync_status', scopeField: 'scope', stateField: 'last_state', completedAtField: 'last_complete_at', activeField: 'active', withinDays: 1, scopeFilter: { field: 'kind', value: "esxi'; --" } } } } });
+  const seen: { text: string; values: unknown[] }[] = [];
+  const snapshot = '2026-01-10T00:00:00.000Z';
+  const db = fakeDb((text, values) => {
+    seen.push({ text, values });
+    if (text.includes('sync_status')) return [{ scope: 'vc-1', state: 'success', completed_at: '2026-01-09T23:30:00Z', active: true }];
+    return [{ total: 1, stale: 0, scopes: [], snapshot, rows: [{ host_id: 'h1', hostname: 'esx1', mgmt_ip: '192.0.2.1', platform: 'esxi', last_seen: snapshot }] }];
+  });
+  const tools = Object.fromEntries(inventoryTools(hc, db).map((t) => [t.name, t]));
+  const r = await runTool(tools.list_assets!, { view: 'hosts' }, toCaller(hc.common.callers[0]!), hc.common, makeRuntime(hc.common));
+  const sync = seen.find((x) => x.text.includes('sync_status'))!;
+  assert.ok(sync, 'the sync status was read');
+  assert.ok(!sync.text.includes('esxi') && sync.text.includes('WHERE v.active AND v.kind::text = $1'), sync.text);
+  assert.deepEqual(sync.values, ["esxi'; --"]);
+  assert.ok(seen.some((x) => x.text.includes("'[]'::jsonb AS scopes")), 'no scope column is read');
+  assert.equal(r.status, 'ok'); assertSchema(r);
+  assert.equal(r.coverage.source, 'full');
+  assert.match(r.coverage.reason!, /last complete sync: vc-1 at 2026-01-09T23:30:00\.000Z/);
+  // the same view with a scope that failed is partial and keeps its last complete time
+  const bad = fakeDb((text) => text.includes('sync_status') ? [{ scope: 'vc-1', state: 'failed', completed_at: '2026-01-09T20:00:00Z', active: true }]
+    : [{ total: 1, stale: 0, scopes: [], snapshot, groups: [], group_total: 0 }]);
+  const rb = await runTool(Object.fromEntries(inventoryTools(hc, bad).map((t) => [t.name, t])).count_assets!, { view: 'hosts' }, toCaller(hc.common.callers[0]!), hc.common, makeRuntime(hc.common));
+  assert.equal(rb.coverage.source, 'partial', JSON.stringify(rb));
+  assert.match(rb.coverage.reason!, /vc-1: last sync ended as "failed" \(last complete sync 2026-01-09T20:00:00\.000Z\)/);
+});
+
+test('sync scopes are compared by their full values: long names, surrounding spaces, missing kinds, same name on another kind (rc.15, Codex P1-01)', async () => {
+  const snapshot = '2026-01-10T00:00:00.000Z';
+  const done = (scope: string, kind?: string) => ({ ...(kind === undefined ? {} : { kind }), scope, state: 'success', completed_at: '2026-01-09T20:00:00Z', active: true });
+  const kv = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: { ...cfg.views.vms!.sync!, rowKindField: 'cluster', kindField: 'kind' } } } });
+  // list and count over the same matched scopes and sync status rows
+  const both = async (c: typeof cfg, scopes: unknown[], status: Row[]) => {
+    const db = fakeDb((text) => text.includes('sync_status') ? status
+      : text.includes('group_total') ? [{ snapshot, total: 2, stale: 0, scopes, groups: [{ key: { power_state: 'on' }, count: 2 }], group_total: 1 }]
+        : [{ snapshot, total: 2, stale: 0, scopes, rows: [{ vm_id: 'v1' }, { vm_id: 'v2' }] }]);
+    const t = Object.fromEntries(inventoryTools(c, db).map((x) => [x.name, x]));
+    const run = (n: string, a: Record<string, unknown>) => runTool(t[n]!, a, toCaller(c.common.callers[0]!), c.common, makeRuntime(c.common));
+    return [await run('list_assets', { view: 'vms' }), await run('count_assets', { view: 'vms', groupBy: ['power_state'] })];
+  };
+  const long = 'vc-' + 'x'.repeat(61);
+  const cases: [string, typeof cfg, unknown[], Row[], string, RegExp?][] = [
+    ['names differing only at the 65th character', cfg, [long + 'A', long + 'B'], [done(long + 'B')], 'unknown', /scope vc-x+…#[0-9a-f]{8} has no sync record/],
+    ['a trailing space', cfg, ['vc1 ', 'vc1'], [done('vc1')], 'unknown', /scope "vc1 " has no sync record/],
+    ['two names, one known', cfg, ['vc1', 'vc2'], [done('vc2')], 'unknown', /scope vc1 has no sync record/],
+    ['the one name, known', cfg, ['vc1'], [done('vc1')], 'full'],
+    ['kind + name, long names differing at the 65th character', kv, [['esxi', long + 'A'], ['esxi', long + 'B']], [done(long + 'B', 'esxi')], 'unknown', /scope esxi vc-x+…#[0-9a-f]{8} has no sync record/],
+    ['kind + name, the same name on another kind', kv, [['esxi', 'vc1']], [done('vc1', 'nutanix')], 'unknown', /scope esxi vc1 has no sync record/],
+    ['kind + name, a row with no kind', kv, [[null, 'vc1'], ['esxi', 'vc1']], [done('vc1', 'esxi')], 'unknown', /some rows of scope vc1 name no kind of source/],
+    ['kind + name, a row with no name', kv, [['esxi', null], ['esxi', 'vc1']], [done('vc1', 'esxi')], 'unknown', /some esxi rows name no sync scope/],
+    ['kind + name, all known', kv, [['esxi', 'vc1'], ['nutanix', 'vc1']], [done('vc1', 'esxi'), done('vc1', 'nutanix')], 'full'],
+    ['names only, a row with no name', cfg, [null, 'vc1'], [done('vc1')], 'unknown', /some rows name no sync scope/],
+  ];
+  for (const [what, c, scopes, status, want, why] of cases) {
+    for (const r of await both(c, scopes, status)) {
+      assertSchema(r);
+      assert.equal(r.coverage.source, want, `${what}: ${JSON.stringify(r.coverage)}`);
+      if (why) assert.match(r.coverage.reason!, why, what);
+    }
+  }
+  // two long names that differ only after the cut read differently
+  const two = syncCompleteness(cfg.views.vms!, [{ ...done(long + 'A'), state: 'failed' }, { ...done(long + 'B'), state: 'failed' }], Date.parse(snapshot));
+  const [ra, rb] = two.reason.split('; ');
+  assert.notEqual(ra!.split(':')[0], rb!.split(':')[0], two.reason);
+  // the names-only SQL never passes a missing name as the text "null"
+  assert.deepEqual(syncSql('inv', cfg.views.vms!, [null, 'vc1']).values, [['vc1']]);
 });
 
 test('database errors are mapped without source text', () => {

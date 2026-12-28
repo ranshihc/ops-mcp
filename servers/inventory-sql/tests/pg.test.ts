@@ -126,6 +126,21 @@ test('inventory-sql against PostgreSQL', { skip }, async (t) => {
     assert.ok(dg.limitations.includes('power_state "on": last synced as on') && dg.limitations.includes('one row per VM record'));
     const hosts = await call(ro, 'count_assets', { view: 'hosts' });
     assert.equal(hosts.count.value, 4); assert.equal(hosts.status, 'ok');
+    // rc.15: a full answer says when each scope last completed; a view without a scope column uses the scope filter
+    assert.match(siteA.coverage.reason!, /last complete sync: site-a at \d{4}-\d\d-\d\dT/);
+    const hostSync = (value: string) => {
+      const c = { ...cfgRo, views: { ...cfgRo.views, hosts: { ...cfgRo.views.hosts!, declaredCompleteness: 'unknown' as const,
+        sync: { object: 'sync_status', scopeField: 'scope', stateField: 'last_state', successValue: 'success', completedAtField: 'last_complete_at', activeField: 'active', withinDays: 3, scopeFilter: { field: 'scope', value } } } } };
+      return Object.fromEntries(inventoryTools(c, pgDb(c)).map((x) => [x.name, x]));
+    };
+    const ha = await call(hostSync('site-a'), 'count_assets', { view: 'hosts' });
+    assert.equal(ha.count.value, 4); assert.equal(ha.coverage.source, 'full');
+    assert.match(ha.coverage.reason!, /last complete sync: site-a at /); assert.ok(!ha.coverage.reason!.includes('site-b'));
+    const hb = await call(hostSync('site-b'), 'list_assets', { view: 'hosts', limit: 2 });
+    assert.equal(hb.coverage.source, 'partial');
+    assert.match(hb.coverage.reason!, /site-b: last sync ended as "incomplete" \(last complete sync /);
+    const hn = await call(hostSync("none'; --"), 'count_assets', { view: 'hosts' });
+    assert.equal(hn.coverage.source, 'unknown'); assert.equal(hn.count.value, 4);
   });
 
   await t.test('relations and history', async () => {
