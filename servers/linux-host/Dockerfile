@@ -4,12 +4,12 @@
 # The base image is the current Node LTS pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
 # The SSH key of the account and its pass phrase (if any) are mounted as files (ssh.keyFile, ssh.passphraseFile); host keys are
 # checked against the fingerprints in the config. The script that runs on the hosts (servers/linux-host/remote) is not part of the image.
-FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 
-FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="ops-mcp-linux-host" \
       org.opencontainers.image.description="ops-mcp linux-host: read-only MCP server" \

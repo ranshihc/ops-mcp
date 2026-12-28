@@ -7,7 +7,7 @@
 # not pinned by version (the base image is pinned, its package index moves with the build date).
 # Not in the image: /etc/krb5.conf and the keytab (the operator mounts them, see the deployment guide), and the CA of the
 # Windows hosts' certificates (winrm.caFile, mount the PEM file; certificate checks stay on).
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libkrb5-dev \
@@ -28,7 +28,7 @@ COPY shared-py/src shared-py/src
 COPY servers/windows-host/src servers/windows-host/src
 RUN uv sync --frozen --no-dev --package ops-mcp-windows-host --no-editable
 
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="ops-mcp-windows-host" \
       org.opencontainers.image.description="ops-mcp windows-host: read-only MCP server" \
