@@ -9,8 +9,8 @@
 
 | tool | 回答 | 主要參數 |
 |---|---|---|
-| `logons_by_account` | 帳號成功登入了哪些主機，每台主機的次數與最近時間；Windows 的人員登入與網路登入分開計 | `account`、`window`、`source` |
-| `logons_by_host` | 哪些帳號登入了這台主機，每個帳號的次數與最近時間；也回報這台主機在這段時間內到底有沒有送出任何紀錄 | `host`、`window`、`source` |
+| `logons_by_account` | 帳號成功登入了哪些主機，每台主機的次數與最近時間；Windows 的人員登入與網路登入分開計；以及登入來自哪些位址，每個位址附上在那裡看到的電腦名稱 | `account`、`window`、`source` |
+| `logons_by_host` | 哪些帳號登入了這台主機，每個帳號的次數、最近時間與來源位址；也回報這台主機在這段時間內到底有沒有送出任何紀錄，沒有送時，列出網域從它的位址驗證過的帳號。不給 `host`：這段時間的所有主機，依帳號 | `host`（可省略）、`window`、`source` |
 
 | `host_events` | 這些主機（或所有主機）記錄了多少錯誤與警告，依等級、依主機、依訊息來源，附最新範例；也回報這些主機到底有沒有送出任何紀錄（需要 `events`） | `hosts`、`levels`、`window`、`source` |
 | `vmotion_events` | 哪些虛擬機器被 vMotion 搬移，從哪裡到哪裡、誰發起、結果如何（需要 `events.esxi.vmotion`） | `window`、`vm`、`host` |
@@ -32,6 +32,9 @@
 ## 怎麼讀這個回答
 
 - **Windows**：對成功登入事件做一次彙總，計算人員的登入（登入類型 `humanTypes`，預設是主控台、解鎖、遠端桌面與快取登入），以及另外計算的網路登入（`networkType`）。系統帳號（`systemAccounts`）、電腦帳號（名稱以 `$` 結尾）與 `excludePrefixes` 在來源端就排除。總數是來源自己的精確計數。主機或帳號清單超過 `hostTerms` 或 `accountTerms`、或來源的彙總只是近似值時，會回報為「清單被截斷」：結果是 `partial`，總數仍然精確。
+- **Windows，從哪裡來**（rc.16）：同一次彙總另外依 `sourceIpField`（預設 `winlog.event_data.IpAddress`）分組成 `logon_source` 列，最多 `sourceTerms` 個；值在 `noSourceValues`（預設 `-`、`127.0.0.1`、`::1`）裡或沒有值，就不算來源，另外在摘要計數。記在網域控制站上的網路登入，是網域在驗證這個帳號：來源位址才是帳號所在的地方，不是控制站。再多問一次，用這段時間從這些位址做網路登入的電腦帳號（`NAME$`，名稱加 `$`）替位址標上電腦名稱：一個位址有多個名稱時全部列出（`namesAmbiguous`；超過三個或清單是近似值時另標 `namesMore`），`[]` 是讀到了但沒有電腦帳號，`null` 是不知道（查詢失敗，或它的分組裝的登入比它數到的少）。只限某些主機的呼叫端只拿到位址、不給名稱（名稱來自其他主機的紀錄）。位址分組加上沒有來源的筆數，會依登入類型分別和總數核對，並另外數位址值的個數：位址值比登入多，表示一筆登入帶了多個位址（`sourcesOverlap`：各位址的筆數有重疊）；分組裡的登入或位址值比數到的少，表示回答缺了分組（結果是 `partial`）。
+- **Windows，所有主機**（rc.16）：`logons_by_host` 不給 `host` 就讀這段時間的所有主機，依帳號列出，每個帳號附上前三台記錄主機與前三個來源位址；只限某些主機的呼叫端必須指名主機。
+- **Windows，沒送紀錄的主機**（rc.16）：問的主機在這段時間沒有任何 Windows 紀錄時，`logon_from_host` 列出來源位址是它的網路登入（只看 `networkType`）的帳號（給 IPv4 就用該位址；給名稱就用它的電腦帳號登入時的位址，最多三個）。這些紀錄寫在其他主機上——寫在網域控制站是網域在驗證帳號，寫在別台是帳號從這台經網路連到那台：是誰在這台主機上工作的跡象，不併入計數；只限某些主機的呼叫端不查。問的位址在 `noSourceValues` 裡時，它不代表任何機器（`not_a_source`）。`unattributedLogons` 是不在任何帳號列裡的登入（沒有帳號值，或回答缺了分組）；`rowsOverlap` 表示有登入同時在好幾列（欄位有多個值），這些列不能相加。位址多於讀到的、帳號清單被截斷或是近似值、列有重疊、或有登入不在帳號列裡時，`complete` 是 false；電腦帳號的位址分組裝的登入比數到的少時是 `failed`，不是 `no_address`。
 - **Linux**：用 point in time 一頁一頁讀出寫著 `Accepted` 的 sshd 紀錄，**每一筆都由程式自己解析**（`regex`）。只有每個候選紀錄都在同一個讀取視圖裡讀完、每一行都解析成功，次數才是 `exact`；否則是 `lower_bound`，並說明原因：開不出讀取視圖（這時改為掃描索引）、某一頁失敗、候選超過 `maxRecords`、時間用完、有一行解析不了。
 - **帶網域的帳號**：Linux 的紀錄通常只寫帳號、沒有網域。問 `DOMAIN\jdoe` 或 `jdoe@example.local` 時，沒有網域、或網域寫法不同（NetBIOS 名稱與 realm 在這裡沒有對照）的紀錄只是「同名」：會列出來，但**不算**成那個人。寫著別的網域的紀錄是另一個帳號。只問 `jdoe` 時，來源端只取 `for jdoe from` 的紀錄；帶網域或 realm 寫法的紀錄就讀不到，回答會說明（改問 `DOMAIN\jdoe` 才會讀每一筆 accepted 紀錄）。
 - **主機寫的網域（`accountDomains`）**：主機把網域帳號寫成 `DOMAIN\jdoe` 時（例如透過 SSSD），把這些 NetBIOS 名稱列在 `logon.linux.accountDomains`。sshd 寫日誌時會把反斜線跳脫，紀錄上寫的是 `DOMAIN\\jdoe`；程式會把它讀成 `DOMAIN\jdoe`（只還原連續兩個反斜線，其他跳脫照原樣保留）。只問 `jdoe` 時，也會讀進這些網域的 `for DOMAIN\jdoe from` 紀錄；程式只在紀錄寫的帳號是 `jdoe` 或列出網域的 `DOMAIN\jdoe`（不分大小寫）時才算，其他網域或 realm 的紀錄不算，回答會說明。問列出網域的 `DOMAIN\jdoe` 時，只讀它自己的紀錄和沒寫網域的紀錄（只算同名），比讀全部 accepted 紀錄少很多，但仍受 `maxRecords` 與時間上限限制。這時其他寫法（DNS 網域或 realm）的同名紀錄不會讀，所以計數是已讀紀錄裡確認的登入數，只是下限（`otherNotationsRead: false`）。沒寫網域的紀錄不會被當成列出的網域，因為它可能是本機帳號。
@@ -82,7 +85,7 @@
 <a id="configuration"></a>
 ## 設定
 
-見 `config.example.json`。主要區塊：`elastic`（`url`、`apiKeyFile`，或 `usernameFile` 加 `passwordFile`、`requestTimeoutMs`、`maxResponseBytes`）、`logon.windows`（`index` 與欄位名稱與值：`timeField`、`eventField`、`event`、`accountField`、`domainField`、`logonTypeField`、`hostField`、`ipField`、`humanTypes`、`networkType`、`systemAccounts`、`excludePrefixes`、`hostTerms`、`accountTerms`）、`logon.linux`（`index`、`timeField`、`hostField`、`ipField`、`messageField`、`accountPhrase`、`accountDomains`、`regex`、`pageSize`、`maxRecords`、`pitKeepAlive`）、`events`（`windows`、`linux`、含 `vmotion` 的 `esxi`，以及 `detailShown`、`messageBytes`、`hostTerms`、`groupTerms`、`earliestCheckDays`、`searchTimeoutMs`、`sourceText`）、`accountEvents`（`index`、欄位名稱、`channel` 與每一種事件的事件代碼）、`domainControllers`、`maxWindowDays`、`listShown`、`toolTimeoutMs`，以及共用的 `common` 區塊。`logon`、`events`、`accountEvents` 至少要有一個；沒有對應區塊的 tool 組不會提供。
+見 `config.example.json`。主要區塊：`elastic`（`url`、`apiKeyFile`，或 `usernameFile` 加 `passwordFile`、`requestTimeoutMs`、`maxResponseBytes`）、`logon.windows`（`index` 與欄位名稱與值：`timeField`、`eventField`、`event`、`accountField`、`domainField`、`logonTypeField`、`hostField`、`ipField`、`humanTypes`、`networkType`、`systemAccounts`、`excludePrefixes`、`hostTerms`、`accountTerms`、`sourceIpField`、`noSourceValues`、`sourceTerms`）、`logon.linux`（`index`、`timeField`、`hostField`、`ipField`、`messageField`、`accountPhrase`、`accountDomains`、`regex`、`pageSize`、`maxRecords`、`pitKeepAlive`）、`events`（`windows`、`linux`、含 `vmotion` 的 `esxi`，以及 `detailShown`、`messageBytes`、`hostTerms`、`groupTerms`、`earliestCheckDays`、`searchTimeoutMs`、`sourceText`）、`accountEvents`（`index`、欄位名稱、`channel` 與每一種事件的事件代碼）、`domainControllers`、`maxWindowDays`、`listShown`、`toolTimeoutMs`，以及共用的 `common` 區塊。`logon`、`events`、`accountEvents` 至少要有一個；沒有對應區塊的 tool 組不會提供。
 
 - 帳號欄位與登入類型要對應成 `keyword` 欄位（Winlogbeat 就是這樣）；Linux 的 message 要是 text 欄位。
 - 事件類 tool 的等級欄位（Windows level、ESXi 嚴重度）、channel、provider，以及主機與元件欄位也必須是 `keyword` 欄位。ESXi 的元件欄位（`esxi.subField`）不是 ECS 欄位：請填你的管線實際寫入的欄位名稱，或不開 `vmotion_events`。`search` 會帶 `searchTimeoutMs` 的 `timeout`；被它截斷的回答不是精確頁。

@@ -41,6 +41,14 @@ const windowsSchema = z.object({
   /** most hosts (by account) or accounts (by host) listed; more is reported as a cut list, the counts stay whole */
   hostTerms: z.number().int().min(1).max(500).default(100),
   accountTerms: z.number().int().min(1).max(500).default(100),
+  /**
+   * the address a logon came from (on a domain controller: the machine the account was verified from). A value in
+   * noSourceValues (no address, the host itself) is not a source; such logons are counted apart as having no source.
+   */
+  sourceIpField: field('winlog.event_data.IpAddress'),
+  noSourceValues: z.array(z.string().min(1).max(64)).min(1).max(10).default(['-', '127.0.0.1', '::1']),
+  /** most source addresses listed in one answer (the logon totals stay whole) */
+  sourceTerms: z.number().int().min(1).max(100).default(20),
 }).strict();
 
 const linuxSchema = z.object({

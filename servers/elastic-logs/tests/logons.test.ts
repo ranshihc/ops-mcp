@@ -980,6 +980,8 @@ test('values are checked before anything is asked', async () => {
       const r = await env.call('logons_by_account', byAccount(a));
       assert.equal(r.status, 'invalid_param', JSON.stringify(a));
     }
+    // rc.16: a pattern for every account says where every account is read
+    assert.match((await env.call('logons_by_account', byAccount('*'))).reason?.message ?? '', /call logons_by_host without a host/);
     for (const h of ['', 'web*', 'a b', 'web-01/../x', 'web"01', 'web-01?x=1']) {
       const r = await env.call('logons_by_host', byHost(h));
       assert.equal(r.status, 'invalid_param', JSON.stringify(h));
@@ -1086,4 +1088,406 @@ test('the example questions fit the tool schemas and cover every tool', () => {
     const r = z.object(defs[q.tool as string]!.inputSchema).strict().safeParse(q.args);
     assert.ok(r.success, `${q.tool}: ${JSON.stringify(r.error?.issues)}`);
   }
+});
+
+// ------------------------------------------------------------------ rc.16: where logons came from (R16-1, R16-2, R16-3)
+
+/**
+ * Network logons recorded on two domain controllers (DC01, DC02) with the address they came from, and the computer accounts
+ * that name the machines at those addresses: 192.0.2.21 is JUMP01, 192.0.2.22 is APP02 and also OLDAPP (held by two machines
+ * in the window), 192.0.2.23 has no computer account. SRV03 (192.0.2.30) sends no record of its own.
+ */
+function sourceDocs(): Doc[] {
+  return [
+    ...rep(5, (i) => winDoc({ time: T(10, i), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.21' })),
+    ...rep(3, (i) => winDoc({ time: T(11, i), host: 'DC02', account: 'jdoe', type: '3', ip: '192.0.2.22' })),
+    winDoc({ time: T(12), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.23' }),
+    winDoc({ time: T(12, 5), host: 'DC01', account: 'jdoe', type: '3', ip: '-' }),
+    winDoc({ time: T(12, 6), host: 'DC01', account: 'jdoe', type: '3', ip: '127.0.0.1' }),
+    winDoc({ time: T(12, 7), host: 'DC01', account: 'jdoe', type: '3' }),
+    ...rep(2, (i) => winDoc({ time: T(13, i), host: 'JUMP01', account: 'jdoe', type: '10', ip: '192.0.2.50' })),
+    ...rep(4, (i) => winDoc({ time: T(14, i), host: 'DC02', account: 'asmith', type: '3', ip: '192.0.2.30' })),
+    winDoc({ time: T(14, 10), host: 'DC02', account: 'jdoe', type: '3', ip: '192.0.2.30' }),
+    // computer accounts: the machine names at the addresses
+    winDoc({ time: T(9), host: 'DC01', account: 'JUMP01$', type: '3', ip: '192.0.2.21' }),
+    winDoc({ time: T(9, 1), host: 'DC01', account: 'APP02$', type: '3', ip: '192.0.2.22' }),
+    winDoc({ time: T(9, 2), host: 'DC02', account: 'OLDAPP$', type: '3', ip: '192.0.2.22' }),
+    ...rep(2, (i) => winDoc({ time: T(9, 3 + i), host: 'DC02', account: 'SRV03$', type: '3', ip: '192.0.2.30' })),
+    winDoc({ time: T(9, 9), host: 'DC02', account: 'SYSTEM', type: '3', ip: '192.0.2.30' }),
+  ];
+}
+const sources = (r: ToolResult) => facts(r).filter((f) => f.kind === 'logon_source');
+
+test('rc.16 by account: logons grouped by the address they came from, each named by the computer accounts seen there', async () => {
+  const env = await setup(sourceDocs(), { noLinux: true, top: { domainControllers: ['DC01', 'DC02'] } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.equal(r.status, 'ok');
+    // the recording hosts stay as they were: the controllers carry the network logons
+    assert.deepEqual(rows(r, 'windows').map((x) => [x.host, x.humanLogons, x.networkLogons, x.domainController]), [['JUMP01', 2, 0, false], ['DC01', 0, 9, true], ['DC02', 0, 4, true]]);
+    assert.deepEqual(sources(r).map((x) => [x.address, x.names, x.namesAmbiguous, x.humanLogons, x.networkLogons]), [
+      ['192.0.2.21', ['JUMP01'], false, 0, 5],
+      ['192.0.2.22', ['APP02', 'OLDAPP'], true, 0, 3],
+      ['192.0.2.50', [], false, 2, 0],
+      ['192.0.2.23', [], false, 0, 1],
+      ['192.0.2.30', ['SRV03'], false, 0, 1],
+    ].sort((a, b) => (b[3] as number) + (b[4] as number) - (a[3] as number) - (a[4] as number) || String(a[0]).localeCompare(String(b[0]))));
+    const s = summary(r, 'windows');
+    // "-", the host itself and no value at all are no source: counted apart, still in the totals
+    assert.deepEqual([s.sources, s.sourcesCut, s.sourcelessHumanLogons, s.sourcelessNetworkLogons, s.networkLogons], [5, false, 0, 3, 13]);
+    assert.ok(r.limitations.some((l) => /domain verifying the account from the address in logon_source/.test(l)));
+    assert.ok(r.limitations.some((l) => /0 person logons and 3 network logons carry no source address/.test(l)));
+    assert.equal(r.count.value, 2, 'the count is still the logons of a person');
+    // the name lookup asks for computer accounts at the listed addresses only
+    const look = env.fake.log.map((l) => l.body).find((b) => b?.aggs?.at);
+    assert.ok(look, 'one name lookup');
+    const ipsAsked = look.query.bool.filter.find((f: any) => f.terms?.['winlog.event_data.IpAddress'])?.terms['winlog.event_data.IpAddress'];
+    assert.deepEqual([...ipsAsked].sort(), ['192.0.2.21', '192.0.2.22', '192.0.2.23', '192.0.2.30', '192.0.2.50']);
+  } finally { await env.close(); }
+});
+
+test('rc.16 sources: a cut address list, approximate counts and a failed name lookup are said; the answer stays', async () => {
+  const env = await setup(sourceDocs(), { noLinux: true, windows: { sourceTerms: 2 } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.equal(sources(r).length, 2);
+    assert.equal(summary(r, 'windows').sourcesCut, true);
+    assert.ok(r.limitations.some((l) => /more source addresses than the limit; only the first 2/.test(l)));
+    env.fake.opts.statusFor = (b) => (b?.aggs?.at ? 500 : null);
+    const r2 = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.equal(r2.status, 'ok');
+    assert.ok(sources(r2).every((x) => x.names === null && x.namesAmbiguous === false));
+    assert.ok(r2.limitations.some((l) => /machine names at the source addresses could not be read/.test(l)));
+    env.fake.opts.statusFor = undefined;
+    env.fake.opts.errorBound = 1; env.fake.opts.onlyAggs = ['ips'];
+    const r3 = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.ok(r3.limitations.some((l) => /per-address counts are approximations/.test(l)));
+    assert.equal(summary(r3, 'windows').sourcesApproximate, true);
+  } finally { await env.close(); }
+});
+
+test('rc.16 configured source field and no-source values are used, and a source answer without its groups is a failed source', async () => {
+  const docs = sourceDocs().map((d) => {
+    const { ['winlog.event_data.IpAddress']: ip, ...rest } = d as Record<string, unknown>;
+    return ip === undefined ? rest : { ...rest, 'raw.IpAddress': ip };
+  });
+  const env = await setup(docs, { noLinux: true, windows: { sourceIpField: 'raw.IpAddress', noSourceValues: ['-', '127.0.0.1', '192.0.2.23'] } });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.ok(!sources(r).some((x) => x.address === '192.0.2.23'));
+    assert.equal(summary(r, 'windows').sourcelessNetworkLogons, 4);
+    assert.deepEqual(sources(r).find((x) => x.address === '192.0.2.21')?.names, ['JUMP01']);
+    env.fake.opts.tamper = (a) => { if (a.aggregations?.src) delete a.aggregations.src.ips; };
+    const bad = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.equal(bad.status, 'failed');
+  } finally { await env.close(); }
+});
+
+test('rc.16 every host: logons_by_host without a host lists accounts with their first hosts and sources; a limited caller must name a host', async () => {
+  const env = await setup([...sourceDocs(), ...linuxDocs()]);
+  try {
+    const r = await env.call('logons_by_host', { window: JAN });
+    assert.equal(r.status, 'ok');
+    const w = rows(r, 'windows');
+    const jdoe = w.find((x) => x.account === 'jdoe');
+    assert.deepEqual([jdoe.humanLogons, jdoe.networkLogons, jdoe.hosts, jdoe.moreHosts], [2, 13, ['DC01', 'DC02', 'JUMP01'], false]);
+    assert.deepEqual([jdoe.sources, jdoe.moreSources], [['192.0.2.21', '192.0.2.22', '192.0.2.50'], true]);
+    assert.deepEqual(w.find((x) => x.account === 'asmith')?.sources, ['192.0.2.30']);
+    assert.ok(!w.some((x) => /\$$/.test(x.account) || x.account === 'SYSTEM'), 'computer and system accounts are left out');
+    assert.equal(summary(r, 'windows').targetIsDomainController, undefined);
+    assert.equal(facts(r).find((f) => f.kind === 'logon_observe' && f.source === 'windows').scope, 'all_hosts');
+    // Linux: every accepted line, by account, with the hosts
+    const l = rows(r, 'linux');
+    assert.deepEqual(l.map((x) => [x.account, x.logons, x.hosts]), [['jdoe', 29, ['web-01', 'db-01']], ['asmith', 3, ['web-01']], ['jdoe2', 1, ['web-01']]]);
+    assert.equal(summary(r, 'linux').narrowedBySource, false);
+    assert.ok(!facts(r).some((f) => f.kind === 'logon_observe' && f.source === 'linux'));
+    assert.match(r.count.population as string, /every host in the window/);
+    assert.equal(r.count.value, 2 + 33);
+    // the Windows question carries no host condition
+    const main = env.fake.log.map((x) => x.body).find((b) => b?.aggs?.by && b?.aggs?.src);
+    assert.ok(!JSON.stringify(main.query).includes('host.name'));
+    const lim = await env.call('logons_by_host', { window: JAN }, 'web');
+    assert.equal(lim.reason?.code, 'scope_not_granted');
+    assert.match(lim.reason?.message ?? '', /must name a host/, 'refused for the right reason');
+    const nul = await env.call('logons_by_host', { host: null, window: JAN });
+    assert.equal(nul.status, 'ok', 'a null host is the same as none');
+  } finally { await env.close(); }
+});
+
+test('rc.16 a host that sent no record: the accounts the domain verified from its address (asked by address or by name)', async () => {
+  const env = await setup(sourceDocs(), { noLinux: true });
+  try {
+    const byIp = await env.call('logons_by_host', byHost('192.0.2.30'));
+    assert.equal(byIp.count.value, 0, 'the count stays the logons recorded on the host');
+    const fh = facts(byIp).find((f) => f.kind === 'logon_from_host');
+    assert.deepEqual([fh.status, fh.foundBy, fh.addresses], ['ok', 'asked', ['192.0.2.30']]);
+    assert.deepEqual(fh.accounts.map((a: any) => [a.account, a.networkLogons, a.recordedOn]), [['asmith', 4, ['DC02']], ['jdoe', 1, ['DC02']]]);
+    assert.ok(byIp.limitations.some((l) => /a sign of who was working on this host, not a record of logons to it, and not part of the count/i.test(l)));
+    const byName = await env.call('logons_by_host', byHost('SRV03'));
+    const fn = facts(byName).find((f) => f.kind === 'logon_from_host');
+    assert.deepEqual([fn.status, fn.foundBy, fn.addresses, fn.accounts.length], ['ok', 'computer_account', ['192.0.2.30'], 2]);
+    assert.ok(byName.limitations.some((l) => /are where this host's computer account logged on from/.test(l)));
+    // a name with no computer account seen: no address, nothing guessed
+    const none = await env.call('logons_by_host', byHost('NOSUCH01'));
+    const fx = facts(none).find((f) => f.kind === 'logon_from_host');
+    assert.deepEqual([fx.status, fx.accounts], ['no_address', []]);
+    assert.ok(none.limitations.some((l) => /NOSUCH01\$ logged on from none/.test(l)));
+    // a host with records of its own: no lookup
+    const own = await env.call('logons_by_host', byHost('JUMP01'));
+    assert.ok(!facts(own).some((f) => f.kind === 'logon_from_host'));
+    // a failed address lookup is said, the answer stays
+    env.fake.opts.statusFor = (b) => (JSON.stringify(b).includes('SRV03$') ? 500 : null);
+    const failed = await env.call('logons_by_host', byHost('SRV03'));
+    assert.equal(failed.status, 'ok');
+    assert.equal(facts(failed).find((f) => f.kind === 'logon_from_host').status, 'failed');
+  } finally { await env.close(); }
+});
+
+test('rc.16 a caller limited to some hosts gets no records of other hosts through a silent host', async () => {
+  const docs = sourceDocs().map((d) => (d['host.name'] === 'DC02' ? d : d));
+  const env = await setup(docs, { noLinux: true });
+  try {
+    const r = await env.call('logons_by_host', byHost('web-03'), 'web');
+    assert.equal(r.status, 'ok');
+    assert.ok(!facts(r).some((f) => f.kind === 'logon_from_host'));
+    assert.ok(!env.fake.log.some((l) => l.body?.aggs?.at || JSON.stringify(l.body).toLowerCase().includes('web-03$')), 'no name or address lookup');
+  } finally { await env.close(); }
+  // a limited caller asking an allowed host with sources gets the addresses, not names read from other hosts' records
+  const env2 = await setup([...rep(2, (i) => winDoc({ time: T(10, i), host: 'web-04', account: 'jdoe', type: '10', ip: '192.0.2.21' })), ...sourceDocs()], { noLinux: true });
+  try {
+    const r = await env2.call('logons_by_host', byHost('web-04'), 'web');
+    assert.deepEqual(sources(r).map((x) => [x.address, x.names, x.humanLogons]), [['192.0.2.21', null, 2]]);
+    assert.ok(r.limitations.some((l) => /which this caller may not read/.test(l)));
+    assert.ok(!env2.fake.log.some((l) => l.body?.aggs?.at));
+    const all = await env2.call('logons_by_host', byHost('web-04'));
+    assert.deepEqual(sources(all)[0]?.names, ['JUMP01'], 'a caller of every host gets the names');
+  } finally { await env2.close(); }
+});
+
+// ------------------------------------------------------------------ rc.16 r2: Codex P1-01..P1-04
+
+const fromHost = (r: ToolResult) => facts(r).find((f) => f.kind === 'logon_from_host');
+
+test('rc.16 r2 (P1-01): a silent host lists network logons only — a remote desktop recorded elsewhere from its address is not one', async () => {
+  const docs = [
+    winDoc({ time: T(10), host: 'APP01', account: 'rdpuser', type: '10', ip: '192.0.2.81' }),
+    winDoc({ time: T(10, 1), host: 'APP01', account: 'rdpuser2', type: '2', ip: '192.0.2.81' }),
+  ];
+  const env = await setup(docs, { noLinux: true, top: { domainControllers: ['DC01'] } });
+  try {
+    const r = await env.call('logons_by_host', byHost('192.0.2.81'));
+    const fh = fromHost(r);
+    assert.deepEqual([r.count.value, fh.status, fh.complete, fh.accounts], [0, 'ok', true, []], 'person logons recorded on APP01 are not from this host');
+    env.fake.docs.push(winDoc({ time: T(11), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.81' }), winDoc({ time: T(11, 1), host: 'APP01', account: 'svc1', type: '3', ip: '192.0.2.81' }));
+    const r2 = await env.call('logons_by_host', byHost('192.0.2.81'));
+    const f2 = fromHost(r2);
+    assert.deepEqual(f2.accounts.map((a: any) => [a.account, a.networkLogons, a.recordedOn, a.recordedOnDomainController]).sort(), [['jdoe', 1, ['DC01'], [true]], ['svc1', 1, ['APP01'], [false]]]);
+    assert.equal(r2.count.value, 0);
+    assert.ok(r2.limitations.some((l) => /on a domain controller the domain verifying the account from this host, on another host the account reaching that host over the network/.test(l)));
+  } finally { await env.close(); }
+  // the configured network type is the one read
+  const env2 = await setup([winDoc({ time: T(10), host: 'DC01', account: 'jdoe', type: '9', ip: '192.0.2.81' }), winDoc({ time: T(10, 1), host: 'DC01', account: 'asmith', type: '3', ip: '192.0.2.81' })], { noLinux: true, windows: { networkType: '9' } });
+  try {
+    assert.deepEqual(fromHost(await env2.call('logons_by_host', byHost('192.0.2.81'))).accounts.map((a: any) => a.account), ['jdoe']);
+  } finally { await env2.close(); }
+});
+
+test('rc.16 r2 (P1-02): an asked address that is a no-source value names no machine; the follow-up never matches a no-source value', async () => {
+  const docs = [
+    winDoc({ time: T(10), host: 'APP01', account: 'local1', type: '3', ip: '127.0.0.1' }),
+    winDoc({ time: T(10, 1), host: 'DC01', account: 'local2', type: '3', ip: '127.0.0.1' }),
+    winDoc({ time: T(10, 2), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.81' }),
+    winDoc({ time: T(10, 3), host: 'DC01', account: 'asmith', type: '3', ip: '192.0.2.82' }),
+  ];
+  const env = await setup(docs, { noLinux: true, windows: { noSourceValues: ['-', '127.0.0.1', '::1', '192.0.2.81'] } });
+  try {
+    for (const ip of ['127.0.0.1', '192.0.2.81']) {
+      const r = await env.call('logons_by_host', byHost(ip));
+      const fh = fromHost(r);
+      assert.deepEqual([fh.status, fh.accounts], ['not_a_source', []], ip);
+      assert.ok(r.limitations.some((l) => /is not a source address in these logs/.test(l)), ip);
+    }
+    assert.ok(!env.fake.log.some((l) => JSON.stringify(l.body?.query ?? {}).includes('"terms":{"winlog.event_data.IpAddress":["127.0.0.1"]')), 'no follow-up query for a no-source value');
+    const ok = await env.call('logons_by_host', byHost('192.0.2.82'));
+    assert.deepEqual(fromHost(ok).accounts.map((a: any) => a.account), ['asmith'], 'a plain address still works');
+  } finally { await env.close(); }
+});
+
+test('rc.16 r2 (P1-03): a silent host read in part is not a whole empty list', async () => {
+  // FILE03 logged on from four addresses; only the fourth (by order) also holds a person account's network logon
+  const docs = [
+    ...['192.0.2.91', '192.0.2.92', '192.0.2.93', '192.0.2.94'].map((ip, i) => winDoc({ time: T(9, i), host: 'DC01', account: 'FILE03$', type: '3', ip })),
+    winDoc({ time: T(10), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.94' }),
+  ];
+  const env = await setup(docs, { noLinux: true });
+  try {
+    const r = await env.call('logons_by_host', byHost('FILE03'));
+    const fh = fromHost(r);
+    assert.deepEqual([fh.status, fh.addresses.length, fh.addressesCut, fh.complete, fh.accounts.length], ['ok', 3, true, false, 0]);
+    assert.ok(r.limitations.some((l) => /logged on from more addresses than the 3 read; the accounts at its other addresses are not known/.test(l)));
+  } finally { await env.close(); }
+  const two = [winDoc({ time: T(10), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.81' }), winDoc({ time: T(10, 1), host: 'DC01', account: 'asmith', type: '3', ip: '192.0.2.81' })];
+  const env2 = await setup(two, { noLinux: true });
+  try {
+    const isFrom = (a: any) => a?.aggregations?.by && a?.aggregations?.last && !a?.aggregations?.src;
+    // read whole: ok and complete
+    const whole = fromHost(await env2.call('logons_by_host', byHost('192.0.2.81')));
+    assert.deepEqual([whole.complete, whole.accountsFound], [true, 2]);
+    // the account groups missing from the answer: failed, not an empty list
+    env2.fake.opts.tamper = (a) => { if (isFrom(a)) delete a.aggregations.by; };
+    assert.equal(fromHost(await env2.call('logons_by_host', byHost('192.0.2.81'))).status, 'failed');
+    // one domain group missing: the account list is incomplete, said
+    env2.fake.opts.tamper = (a) => { if (isFrom(a)) a.aggregations.by.buckets[0].dom.buckets = []; };
+    const part = await env2.call('logons_by_host', byHost('192.0.2.81'));
+    assert.deepEqual([fromHost(part).complete, fromHost(part).unattributedLogons, fromHost(part).accounts.length], [false, 1, 1]);
+    assert.ok(part.limitations.some((l) => /1 network logons from this host are in no account row/.test(l)));
+    // an approximate account list is said
+    env2.fake.opts.tamper = (a) => { if (isFrom(a)) a.aggregations.by.doc_count_error_upper_bound = 3; };
+    const ap = await env2.call('logons_by_host', byHost('192.0.2.81'));
+    assert.deepEqual([fromHost(ap).complete, fromHost(ap).listApproximate], [false, true]);
+    env2.fake.opts.tamper = undefined;
+  } finally { await env2.close(); }
+  // two accounts, one listed
+  const env3 = await setup(two, { noLinux: true, top: { listShown: 1 } });
+  try {
+    const fh = fromHost(await env3.call('logons_by_host', byHost('192.0.2.81')));
+    assert.deepEqual([fh.accounts.length, fh.accountsFound, fh.listCut, fh.complete], [1, 2, true, false]);
+  } finally { await env3.close(); }
+});
+
+test('rc.16 r2 (P1-04): source groups that do not add up, missing every-host lists and partial names are said, never read as none', async () => {
+  // one network logon with two addresses in the source field
+  const env = await setup([{ ...winDoc({ time: T(10), host: 'DC01', account: 'jdoe', type: '3' }), 'winlog.event_data.IpAddress': ['192.0.2.21', '192.0.2.22'] }], { noLinux: true });
+  try {
+    const r = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.equal(summary(r, 'windows').sourcesOverlap, true);
+    assert.ok(r.limitations.some((l) => /carry several source addresses and are counted under each/.test(l)));
+  } finally { await env.close(); }
+  const env2 = await setup(sourceDocs(), { noLinux: true });
+  try {
+    const isMain = (a: any) => a?.aggregations?.src && a?.aggregations?.by;
+    // the address groups emptied: the logons are in neither the list nor the no-source count -> incomplete, partial
+    env2.fake.opts.tamper = (a) => { if (isMain(a)) a.aggregations.src.ips.buckets = []; };
+    const r = await env2.call('logons_by_account', byAccount('jdoe'));
+    const s = summary(r, 'windows');
+    assert.deepEqual([r.status, s.sourcesMissingHumanLogons, s.sourcesMissingNetworkLogons], ['partial', 2, 10]);
+    assert.ok(r.limitations.some((l) => /in neither the address list nor the no-source count/.test(l)));
+    // a network count of an address set to zero is caught the same way
+    env2.fake.opts.tamper = (a) => { if (isMain(a)) a.aggregations.src.ips.buckets[0].net.doc_count = 0; };
+    assert.equal(summary(await env2.call('logons_by_account', byAccount('jdoe')), 'windows').sourcesMissingNetworkLogons, 5);
+    // every host: a domain group without its host or address list is a failed source, not an empty list
+    for (const k of ['hosts', 'srcs']) {
+      env2.fake.opts.tamper = (a) => { if (isMain(a)) delete a.aggregations.by.buckets[0].dom.buckets[0][k]; };
+      assert.equal((await env2.call('logons_by_host', { window: JAN })).status, 'failed', k);
+    }
+    // every host: a host list emptied while the account has logons -> moreHosts
+    env2.fake.opts.tamper = (a) => { if (isMain(a)) a.aggregations.by.buckets[0].dom.buckets[0].hosts.buckets = []; };
+    const all = await env2.call('logons_by_host', { window: JAN });
+    assert.ok(rows(all, 'windows').some((x) => x.hosts.length === 0 && x.moreHosts === true));
+    // names: an address without its names is not known (null); one name with an error bound may have more
+    const isNames = (a: any) => a?.aggregations?.at;
+    env2.fake.opts.tamper = (a) => { if (isNames(a)) { const b = a.aggregations.at.buckets.find((x: any) => x.key === '192.0.2.22'); delete b.names; } };
+    const n1 = await env2.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual(sources(n1).find((x) => x.address === '192.0.2.22')?.names, null);
+    assert.deepEqual(sources(n1).find((x) => x.address === '192.0.2.21')?.names, ['JUMP01']);
+    assert.ok(n1.limitations.some((l) => /machine names at some source addresses could not be read/.test(l)));
+    env2.fake.opts.tamper = (a) => { if (isNames(a)) { const b = a.aggregations.at.buckets.find((x: any) => x.key === '192.0.2.22'); b.names.buckets = b.names.buckets.slice(0, 1); b.names.doc_count_error_upper_bound = 1; } };
+    const n2 = sources(await env2.call('logons_by_account', byAccount('jdoe'))).find((x) => x.address === '192.0.2.22');
+    assert.deepEqual([n2.names.length, n2.namesMore, n2.namesAmbiguous], [1, true, true]);
+    // an address list of the lookup that may have lost addresses: the missing ones are not known, not "no name"
+    env2.fake.opts.tamper = (a) => { if (isNames(a)) { a.aggregations.at.buckets = a.aggregations.at.buckets.filter((x: any) => x.key !== '192.0.2.21'); a.aggregations.at.sum_other_doc_count = 1; } };
+    assert.equal(sources(await env2.call('logons_by_account', byAccount('jdoe'))).find((x) => x.address === '192.0.2.21')?.names, null);
+    env2.fake.opts.tamper = undefined;
+  } finally { await env2.close(); }
+});
+
+// ------------------------------------------------------------------ rc.16 r3: Codex diff review P1-03, P1-04
+
+test('rc.16 r3 (P1-03): a logon in two domain rows cannot hide a logon without an account', async () => {
+  const two = { ...winDoc({ time: T(10), host: 'DC01', account: 'alice', type: '3', ip: '192.0.2.81' }), 'winlog.event_data.TargetDomainName': ['D1', 'D2'] };
+  const { ['winlog.event_data.TargetUserName']: _drop, ...noAcc } = winDoc({ time: T(10, 1), host: 'DC01', account: 'x', type: '3', ip: '192.0.2.81' }) as Record<string, unknown>;
+  const one = winDoc({ time: T(10, 2), host: 'DC01', account: 'alice', type: '3', ip: '192.0.2.81' });
+  const cases: Array<[string, Doc[], number, boolean, boolean]> = [
+    ['one domain + no account', [one, noAcc as Doc], 1, false, false],
+    ['two domains only', [two], 0, true, false],
+    ['two domains + no account', [two, noAcc as Doc], 1, true, false],
+  ];
+  for (const [name, docs, unatt, overlap, complete] of cases) {
+    const env = await setup(docs, { noLinux: true });
+    try {
+      const r = await env.call('logons_by_host', byHost('192.0.2.81'));
+      const fh = fromHost(r);
+      assert.deepEqual([fh.unattributedLogons, fh.rowsOverlap, fh.complete, r.count.value], [unatt, overlap, complete, 0], name);
+      if (overlap) assert.ok(r.limitations.some((l) => /in several account or domain rows/.test(l)), name);
+    } finally { await env.close(); }
+  }
+  // a domain missing is a row of its own (null), not a gap
+  const env = await setup([{ ...one, 'winlog.event_data.TargetDomainName': undefined } as unknown as Doc].map((d) => { const { ['winlog.event_data.TargetDomainName']: _x, ...rest } = d as Record<string, unknown>; return rest as Doc; }), { noLinux: true });
+  try {
+    const fh = fromHost(await env.call('logons_by_host', byHost('192.0.2.81')));
+    assert.deepEqual([fh.accounts[0]?.domain, fh.unattributedLogons, fh.complete], [null, 0, true]);
+  } finally { await env.close(); }
+});
+
+test('rc.16 r3 (P1-04): a name or address lookup whose groups do not hold its hits is not known, not "none"', async () => {
+  const docs = [winDoc({ time: T(10), host: 'DC01', account: 'alice', type: '3', ip: '192.0.2.81' }), winDoc({ time: T(10, 1), host: 'DC01', account: 'WS01$', type: '3', ip: '192.0.2.81' })];
+  const env = await setup(docs, { noLinux: true });
+  try {
+    const isNames = (a: any) => a?.aggregations?.at;
+    const names = async () => sources(await env.call('logons_by_host', { window: JAN })).find((x) => x.address === '192.0.2.81')?.names;
+    assert.deepEqual(await names(), ['WS01']);
+    env.fake.opts.tamper = (a) => { if (isNames(a)) a.aggregations.at.buckets[0].names.buckets = []; };
+    assert.equal(await names(), null, 'names emptied under a counted address');
+    env.fake.opts.tamper = (a) => { if (isNames(a)) a.aggregations.at.buckets = []; };
+    assert.equal(await names(), null, 'address groups emptied under an exact total');
+    env.fake.opts.tamper = undefined;
+  } finally { await env.close(); }
+  // really none: [] stays
+  const env2 = await setup([docs[0] as Doc], { noLinux: true });
+  try {
+    assert.deepEqual(sources(await env2.call('logons_by_host', { window: JAN })).find((x) => x.address === '192.0.2.81')?.names, []);
+  } finally { await env2.close(); }
+  // a host name: its computer account's address groups emptied under a hit -> failed, not "no address"
+  const env3 = await setup([winDoc({ time: T(9), host: 'DC01', account: 'FILE03$', type: '3', ip: '192.0.2.91' })], { noLinux: true });
+  try {
+    env3.fake.opts.tamper = (a) => { if (a?.aggregations?.ips && !a?.aggregations?.by) a.aggregations.ips.buckets = []; };
+    assert.equal(fromHost(await env3.call('logons_by_host', byHost('FILE03'))).status, 'failed');
+    env3.fake.opts.tamper = undefined;
+    assert.equal(fromHost(await env3.call('logons_by_host', byHost('NOSUCH01'))).status, 'no_address', 'really none stays no_address');
+  } finally { await env3.close(); }
+});
+
+test('rc.16 r3 (P1-04 §4.1): a logon with two addresses cannot hide a lost single-address group', async () => {
+  const docs = [
+    { ...winDoc({ time: T(10), host: 'DC01', account: 'jdoe', type: '3' }), 'winlog.event_data.IpAddress': ['192.0.2.21', '192.0.2.22'] },
+    winDoc({ time: T(10, 1), host: 'DC01', account: 'jdoe', type: '3', ip: '192.0.2.23' }),
+  ];
+  const env = await setup(docs, { noLinux: true });
+  try {
+    const whole = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([summary(whole, 'windows').sourcesOverlap, summary(whole, 'windows').sourcesMissingNetworkLogons, whole.status], [true, 0, 'ok']);
+    env.fake.opts.tamper = (a) => { if (a?.aggregations?.src) a.aggregations.src.ips.buckets = a.aggregations.src.ips.buckets.filter((b: any) => b.key !== '192.0.2.23'); };
+    const lost = await env.call('logons_by_account', byAccount('jdoe'));
+    assert.deepEqual([summary(lost, 'windows').sourcesOverlap, summary(lost, 'windows').sourcesMissingNetworkLogons, lost.status], [true, 1, 'partial']);
+    env.fake.opts.tamper = (a) => { if (a?.aggregations?.src) delete a.aggregations.src.nv; };
+    assert.equal((await env.call('logons_by_account', byAccount('jdoe'))).status, 'failed', 'value counts missing');
+    env.fake.opts.tamper = undefined;
+  } finally { await env.close(); }
+});
+
+test('rc.16 r3: an account group or a count the answer lacks is never a whole list', async () => {
+  const docs = [winDoc({ time: T(10), host: 'DC01', account: 'alice', type: '3', ip: '192.0.2.81' }), winDoc({ time: T(10, 1), host: 'DC01', account: 'bob', type: '3', ip: '192.0.2.81' })];
+  const env = await setup(docs, { noLinux: true });
+  try {
+    const isFromHost = (a: any) => a?.aggregations?.by && a?.aggregations?.noacc;
+    assert.deepEqual([fromHost(await env.call('logons_by_host', byHost('192.0.2.81'))).complete], [true]);
+    env.fake.opts.tamper = (a) => { if (isFromHost(a)) a.aggregations.by.buckets = a.aggregations.by.buckets.slice(0, 1); };
+    const fh = fromHost(await env.call('logons_by_host', byHost('192.0.2.81')));
+    assert.deepEqual([fh.unattributedLogons, fh.complete, fh.accounts.length], [1, false, 1], 'one account group dropped');
+    env.fake.opts.tamper = (a) => { if (isFromHost(a)) delete a.aggregations.noacc; };
+    assert.equal(fromHost(await env.call('logons_by_host', byHost('192.0.2.81'))).status, 'failed', 'missing-account count lacking');
+    env.fake.opts.tamper = (a) => { if (a?.aggregations?.src?.nv) a.aggregations.src.nv.v.value = null; };
+    assert.equal((await env.call('logons_by_account', byAccount('alice'))).status, 'failed', 'address value count without a number');
+    env.fake.opts.tamper = undefined;
+  } finally { await env.close(); }
 });

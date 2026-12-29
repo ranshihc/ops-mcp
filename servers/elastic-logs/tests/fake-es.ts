@@ -116,6 +116,8 @@ function runAggs(docs: Doc[], aggs: Record<string, any>, opts: FakeEs['opts']): 
     } else if (a.missing) {
       const d = docs.filter((x) => !values(x, a.missing.field).length);
       out[name] = { doc_count: d.length, ...runAggs(d, sub, opts) };
+    } else if (a.value_count) {
+      out[name] = { value: docs.reduce((n, x) => n + values(x, a.value_count.field).length, 0) };
     } else if (a.cardinality) {
       out[name] = { value: new Set(docs.flatMap((x) => values(x, a.cardinality.field)).map(String)).size };
     } else if (a.terms) {
@@ -227,7 +229,8 @@ export async function startFakeEs(docs: Doc[], expectAuth: string): Promise<Fake
       took: 1, timed_out: fake.opts.timedOut ?? false,
       _shards: { total: 3, successful: 3 - (fake.opts.shardsFailed ?? 0), skipped: 0, failed: fake.opts.shardsFailed ?? 0 },
       ...(newPit ? { pit_id: newPit } : {}),
-      hits: { total: { value: hitsAll.length, relation: fake.opts.totalGte ? 'gte' : 'eq' }, hits: page },
+      // a real cluster leaves the total out when it is not asked for (track_total_hits: false)
+      hits: { ...(body?.track_total_hits === false ? {} : { total: { value: hitsAll.length, relation: fake.opts.totalGte ? 'gte' : 'eq' } }), hits: page },
       ...(aggs ? { aggregations: aggs } : {}),
     };
     fake.opts.tamper?.(answer, body);
@@ -240,11 +243,11 @@ export async function startFakeEs(docs: Doc[], expectAuth: string): Promise<Fake
 }
 
 /** one Windows logon record */
-export function winDoc(o: { time: string; host: string; account: string; domain?: string; type?: string; event?: string; id?: string }): Doc {
+export function winDoc(o: { time: string; host: string; account: string; domain?: string; type?: string; event?: string; id?: string; ip?: string }): Doc {
   return {
     _index: 'winlogbeat-1', '@timestamp': o.time, 'event.code': o.event ?? '4624', 'host.name': o.host,
     'winlog.event_data.TargetUserName': o.account, 'winlog.event_data.TargetDomainName': o.domain ?? 'EXAMPLE',
-    'winlog.event_data.LogonType': o.type ?? '10', ...(o.id ? { _id: o.id } : {}),
+    'winlog.event_data.LogonType': o.type ?? '10', ...(o.id ? { _id: o.id } : {}), ...(o.ip ? { 'winlog.event_data.IpAddress': o.ip } : {}),
   };
 }
 
