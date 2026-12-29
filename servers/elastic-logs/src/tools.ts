@@ -11,7 +11,8 @@ import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import { guardRefusal, type Deadline, type EsClient, type EsPage } from './client.ts';
 import type { ElasticConfig } from './config.ts';
 import {
-  assembleLinux, assembleWindows, failedPart, lastSort, linObserveBody, linPageBody, parseAccount, readDone, winMainBody, winObserveBody,
+  assembleFromHost, assembleLinux, assembleWindows, buckets, failedPart, hostAddresses, lastSort, linObserveBody, linPageBody, parseAccount, readDone,
+  winFromHostBody, winHostIpsBody, winMainBody, winNamesBody, winObserveBody,
   type Direction, type LinuxRead, type LogonAsk, type SortValue, type SourcePart,
 } from './logons.ts';
 
@@ -46,14 +47,33 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
 
   async function windowsPart(ask: LogonAsk, ctx: ToolContext): Promise<SourcePart> {
     const w = lc?.windows as NonNullable<NonNullable<ElasticConfig['logon']>['windows']>;
+    /** one more question when there is time for it; a failed one is a failed page (the answer says what it lacks), never a failed source */
+    const more = async (index: string, body: Record<string, unknown>): Promise<EsPage | null> => {
+      if (ctx.remainingMs() <= MIN_PAGE_MS) return null;
+      try { return await client.search(index, body, lateDeadline(ctx)); } catch (e) { if (!(e instanceof ToolError)) throw e; return FAILED_PAGE; }
+    };
     try {
       const main = await client.search(w.index, winMainBody(w, ask), lateDeadline(ctx));
       if (!main.ok) return assembleWindows(w, ask, main, null, cfg.domainControllers, cfg.listShown);
-      let observe: EsPage | null = null;
-      if (ctx.remainingMs() > MIN_PAGE_MS) {
-        try { observe = await client.search(w.index, winObserveBody(w, ask), lateDeadline(ctx)); } catch (e) { if (!(e instanceof ToolError)) throw e; observe = FAILED_PAGE; }
+      const observe = await more(w.index, winObserveBody(w, ask));
+      // the machine names at the listed source addresses (R16-2)
+      const ips = buckets(main.aggregations?.src?.ips).map((b) => String(b.key)).filter((x) => x);
+      const names = ips.length && !ask.exactHost ? await more(w.index, winNamesBody(w, ask.window, ips)) : null;
+      const part = assembleWindows(w, ask, main, observe, cfg.domainControllers, cfg.listShown, names);
+      // a host that sent no Windows record in the window: the accounts the domain verified from its address (R16-3); not for a
+      // caller limited to some hosts (those records were written on other hosts)
+      if (ask.direction === 'by_host' && !ask.exactHost && part.status === 'ok' && observe?.ok && observe.total === 0) {
+        const asked = ask.host as string;
+        const byIp = isIpv4(asked);
+        // an asked address that is a no-source value (loopback, a placeholder) names no machine: nothing is looked up
+        const noSource = byIp && w.noSourceValues.includes(asked);
+        const found = byIp ? { ips: noSource ? [] : [asked], cut: false } : hostAddresses(await more(w.index, winHostIpsBody(w, ask.window, asked)));
+        const page = found && found.ips.length ? await more(w.index, winFromHostBody(w, ask.window, found.ips)) : null;
+        const fh = assembleFromHost(w, ask, byIp ? 'asked' : 'computer_account', found, page, cfg.listShown, cfg.domainControllers);
+        part.facts.push(fh.fact);
+        part.limitations.push(...fh.limitations);
       }
-      return assembleWindows(w, ask, main, observe, cfg.domainControllers, cfg.listShown);
+      return part;
     } catch (e) {
       if (e instanceof ToolError) return failedPart('windows', { code: e.code, message: e.message });
       throw e;
@@ -116,7 +136,9 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
     return assembleLinux(l, ask, read, cfg.domainControllers, cfg.listShown);
   }
 
-  async function logons(direction: Direction, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  async function logons(asked: Direction, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+    // logons_by_host without a host: every host of the window (R16-1)
+    const direction: Direction = asked === 'by_host' && (args.host === undefined || args.host === null) ? 'all_hosts' : asked;
     const account = direction === 'by_account' ? parseAccount(args.account) : null;
     const host = direction === 'by_host' ? nameOrIp(args.host, 'host').value : null;
     const pw = timeWindow(args.window, cfg.maxWindowDays);
@@ -125,6 +147,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
     const hostScope = ctx.caller.scopePatterns('hosts');
     if (hostScope !== null) {
       if (direction === 'by_account') throw new ToolError('denied', 'scope_not_granted', 'this caller may read the logons of some hosts only, so it may not ask by account (the answer lists hosts)');
+      if (direction === 'all_hosts') throw new ToolError('denied', 'scope_not_granted', 'this caller may read the logons of some hosts only, so it must name a host');
       if (isIpv4(host as string)) throw new ToolError('denied', 'scope_not_granted', 'this caller may read the logons of some hosts only, so it must ask by host name, not by address');
       if (!ctx.caller.allowsScope('hosts', host as string)) throw new ToolError('denied', 'scope_not_granted', 'this caller may not ask about this host');
     }
@@ -148,7 +171,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
     const known = usable.filter((p) => p.count.value !== null);
     const total = known.reduce((n, p) => n + (p.count.value as number), 0);
     const unit = 'successful logons';
-    const population = usable.map((p) => (p.source === 'windows' ? 'Windows: logon types of a person (not network logons, not system or computer accounts)' : 'Linux: sshd accepted logins')).join('; ');
+    const population = usable.map((p) => (p.source === 'windows' ? 'Windows: logon types of a person (not network logons, not system or computer accounts)' : 'Linux: sshd accepted logins')).join('; ') + (direction === 'all_hosts' ? '; every host in the window' : '');
     const allExact = failed === 0 && denied.length === 0 && known.length === usable.length && usable.every((p) => p.count.precision === 'exact');
     r.count = known.length ? (allExact ? exactCount(total, unit, population) : lowerBoundCount(total, unit, population)) : { value: null, precision: 'unknown', unit };
     const incomplete = usable.some((p) => !p.complete);
@@ -182,7 +205,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
       ...common,
       name: 'logons_by_account',
       title: 'Successful logons of an account',
-      description: 'On which hosts did this account log on successfully in a time window? Windows: counts of logons of a person (console, unlock, remote desktop, cached) and, apart, network logons, per host with the latest time. Linux: sshd accepted logins per host. Counts are exact only when the status is ok and the count precision is exact; a partial answer is a lower bound.',
+      description: 'On which hosts did this account log on successfully in a time window, and from where? Windows: counts of logons of a person (console, unlock, remote desktop, cached) and, apart, network logons, per host that recorded them with the latest time; and per source address (logon_source, with the machine names seen at that address). A network logon recorded on a domain controller is the domain verifying the account: the source address is where the account was, not the controller. Linux: sshd accepted logins per host, with the addresses they came from. Counts are exact only when the status is ok and the count precision is exact; a partial answer is a lower bound.',
       inputSchema: {
         account: z.string().max(256).describe('sign-in name: jdoe, DOMAIN\\jdoe or jdoe@example.local'),
         window: windowInput,
@@ -194,9 +217,9 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
       ...common,
       name: 'logons_by_host',
       title: 'Successful logons on a host',
-      description: 'Which accounts logged on to this host successfully in a time window, with counts and the latest time? Also says whether the host sent any Windows or Linux records in the window at all. Counts are exact only when the status is ok and the count precision is exact; a partial answer is a lower bound.',
+      description: 'Which accounts logged on to this host successfully in a time window, with counts, the latest time and the addresses they came from? Also says whether the host sent any Windows or Linux records in the window at all; when it sent none, lists the accounts the domain verified from its address (logon_from_host). Without a host: every host in the window, by account, each with its first hosts and source addresses. Counts are exact only when the status is ok and the count precision is exact; a partial answer is a lower bound.',
       inputSchema: {
-        host: z.string().max(253).describe('host name, FQDN or IPv4 address'),
+        host: z.string().max(253).optional().describe('host name, FQDN or IPv4 address; omit to read every host in the window'),
         window: windowInput,
         source: sourceArg,
       },
