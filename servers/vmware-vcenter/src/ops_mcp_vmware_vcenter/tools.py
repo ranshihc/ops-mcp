@@ -1216,7 +1216,10 @@ class Tools:
                # rc.17: minUsedPercent (0-100) lists only datastores at least that full
                _obj({'datastore': _str('datastore name', 200), 'cluster': _str('cluster name', 80),
                      'minUsedPercent': {'type': 'number', 'minimum': 0, 'maximum': 100,
-                                        'description': 'only datastores whose usedPercent is at least this (0-100)'},
+                                        # rc.18 (round 9 C11: the level was stepped down 70, 50, 30, 20, 10 after all 25 rows were in hand)
+                                        'description': 'only datastores whose usedPercent is at least this (0-100). It only filters: every row '
+                                                       'already carries its usedPercent, so to see the fullest or the spread, read the result '
+                                                       'without it instead of trying lower levels'},
                      'limit': limit, 'cursor': cursor}, []), self.datastore_usage),
             mk('recent_vm_moves', 'VM moves and starts from vCenter events',
                'vCenter events that show where VMs went: migrations (manual, DRS, relocation), HA restarts, power-ons, '
