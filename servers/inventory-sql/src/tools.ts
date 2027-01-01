@@ -358,7 +358,8 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         filters: z.array(filterInput).max(L.maxFilters).optional(),
         fields: z.array(z.string().max(63)).max(50).optional().describe(fieldsHelp),
         order_by: z.object({ field: z.string().max(63), direction: z.enum(['asc', 'desc']) }).strict().optional(),
-        limit: z.number().int().min(1).max(1000).optional().describe(`rows per page, default ${L.defaultRows}, at most ${L.maxRows}`),
+        // rc.18 (round 9 F1b, PF1ab: "list them all" without a limit gave the first 20 of 33 / 38)
+        limit: z.number().int().min(1).max(1000).optional().describe(`rows per page, default ${L.defaultRows}, at most ${L.maxRows}; when the user asks for the whole list, give a limit up to ${L.maxRows}`),
         cursor: z.string().max(1024).optional().describe(CURSOR_HELP),
       },
       async handler(args, ctx) {
