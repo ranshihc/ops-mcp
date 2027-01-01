@@ -64,7 +64,7 @@
 見 `config.example.json`。主要區塊：`ldap`（`usernameFile`、`passwordFile`、`security`、`connectTimeoutMs`、`requestTimeoutMs`、`bindFailureCooldownSec`、`concurrency`）、`domains`（`baseDn`、`controllers` 的 `url`）、`ous`（`domain`、`dn`）、`maxRows`、`sourceText`、`messageBytes`、`toolTimeoutMs`，以及共用的 `common` 區塊。
 
 - `ldap.security` 是 `ldaps`（URL 為 `ldaps://host[:port]`）、`starttls`（URL 為 `ldap://host[:port]`）或 `plain`（URL 為 `ldap://host[:port]`，另要 `ldap.plainLdapHosts`；見[它對目錄送什麼](#read-only)）；不相符的 URL 在載入設定時就被拒絕。請用控制站憑證裡有的主機名稱，不要用位址。
-- `domains.<key>.controllers` 列出要詢問的控制站。存在但沒設定的控制站不會被自動發現。沒有回應的控制站會被報告，不會默默略過。
+- `domains.<key>.controllers` 列出要詢問的控制站。存在但沒設定的控制站不會被詢問。`domain_controllers` 另外用已經建立的連線（不多做 bind）讀目錄裡登記的控制站（`baseDn` 底下帶 `SERVER_TRUST_ACCOUNT` 旗標的電腦帳號，即 `userAccountControl` 第 8192 位元；唯讀控制站不在其中），依主機名稱和設定的控制站比對（各 `url` 的主機，位址除外；以及各控制站自己回報的 `dnsHostName`）：有沒設定的，限制會列出名稱；這次讀取只由最後一個讀完自己資料的連線、在其他控制站都回覆之後做，用剩下的時間並有自己的時限，所以不會拖住其他控制站的讀取，也不會影響時鐘比對；讀取失敗、不被允許、一台都沒讀到或時間不夠時，回答照舊說其他控制站沒有被發現。沒有回應的控制站會被報告，不會默默略過。
 - 每個 `ous` 的 DN 都必須是它所屬網域 base DN 底下的一個位置，依完整的 DN 各段比對（大小寫、空白與 `\,` 之類的跳脫不影響）；base DN 本身會被拒絕，因為那等於給了整個網域。
 
 <a id="permissions"></a>

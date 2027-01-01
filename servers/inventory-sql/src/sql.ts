@@ -6,8 +6,16 @@ import { IPV4 } from '../../../shared/src/params.ts';
 import { IDENT, type FieldType, type HistoryConfig, type RelationConfig, type ViewConfig } from './config.ts';
 
 export interface Statement { text: string; values: unknown[] }
-export type Operator = 'eq' | 'in' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte';
-export interface Filter { field: string; op: Operator; value: unknown }
+export type Operator = 'eq' | 'in' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte' | 'empty' | 'not_empty';
+/** value is left out for empty / not_empty (rc.17) and required for every other operator */
+export interface Filter { field: string; op: Operator; value?: unknown }
+
+/** rc.17: said wherever a filter is refused for an empty-looking value, so a model refused once knows the fix */
+export const EMPTY_HINT = 'rows with no value are found with op "empty" (no value given)';
+const IP_HINT = 'ip fields take eq or in with an IPv4 address; rows with no address are found with op "empty" (no value given)';
+/** values a model sends when it means "no value" */
+const emptyLike = (v: unknown) => typeof v === 'string' && ['', 'null', 'none'].includes(v.trim().toLowerCase());
+const likeEscape = (s: string) => s.replace(/[\\%_]/g, '\\$&');
 
 function id(x: string): string {
   if (!IDENT.test(x)) throw new Error('identifier not allowed');
@@ -50,12 +58,26 @@ export function filterSql(view: ViewConfig, filters: Filter[], b: Binds, maxIn: 
     const type = view.fields[f.field];
     if (!type) throw new ToolError('invalid_param', 'unknown_field', `field ${f.field} is not filterable in this view`);
     const col = `v.${id(f.field)}`;
+    // rc.17: "no value" is asked with its own operators (no bind value): NULL, and for a text field also ''. Before them a
+    // model had no way to ask for rows without an IP and kept trying "" or "null" as the value
+    if (f.op === 'empty' || f.op === 'not_empty') {
+      if (f.value !== undefined) throw new ToolError('invalid_param', 'invalid_filter', 'empty and not_empty take no value; leave value out');
+      const none = type === 'string' ? `(${col} IS NULL OR ${col}::text = '')` : `${col} IS NULL`;
+      cond.push(f.op === 'empty' ? none : `NOT ${none}`);
+      continue;
+    }
+    if (f.value === undefined) throw new ToolError('invalid_param', 'invalid_filter', `value is required for op ${f.op}`);
+    // rc.17: the ip rule is checked first, so any refusal of an ip filter says what an ip field takes
+    if (type === 'ip' && !['eq', 'in'].includes(f.op)) throw new ToolError('invalid_param', 'invalid_filter', `${f.field}: ${IP_HINT}`);
     const values = f.op === 'in' ? f.value : [f.value];
     if (!Array.isArray(values) || values.length < 1 || values.length > maxIn) throw new ToolError('invalid_param', 'invalid_filter', `"in" takes 1..${maxIn} values`);
-    if (values.some((v) => !typedOk(type, v))) throw new ToolError('invalid_param', 'invalid_filter', `value of ${f.field} must be of type ${type}`);
+    if (values.some((v) => !typedOk(type, v))) {
+      if (type === 'ip') throw new ToolError('invalid_param', 'invalid_filter', `${f.field}: ${IP_HINT}`);
+      if (type === 'string' && values.some((v) => v === '')) throw new ToolError('invalid_param', 'invalid_filter', `value of ${f.field} must not be empty; ${EMPTY_HINT}`);
+      throw new ToolError('invalid_param', 'invalid_filter', `value of ${f.field} must be of type ${type}` + (type !== 'string' && values.some(emptyLike) ? `; ${EMPTY_HINT}` : ''));
+    }
     if (['gt', 'gte', 'lt', 'lte'].includes(f.op) && !['number', 'date'].includes(type)) throw new ToolError('invalid_param', 'invalid_filter', 'comparisons need a number or date field');
     if (f.op === 'contains' && type !== 'string') throw new ToolError('invalid_param', 'invalid_filter', '"contains" needs a string field');
-    if (type === 'ip' && !['eq', 'in'].includes(f.op)) throw new ToolError('invalid_param', 'invalid_filter', 'ip fields take eq or in');
     if (f.op === 'in') {
       cond.push(type === 'string'
         ? `pg_catalog.lower(${col}::text) IN (${values.map((v) => `pg_catalog.lower(${b.add(String(v))})`).join(', ')})`
@@ -63,7 +85,7 @@ export function filterSql(view: ViewConfig, filters: Filter[], b: Binds, maxIn: 
     } else if (f.op === 'eq') {
       cond.push(type === 'string' ? `pg_catalog.lower(${col}::text) = pg_catalog.lower(${b.add(String(f.value))})` : `${col} = ${b.add(f.value)}${CAST[type]}`);
     } else if (f.op === 'contains') {
-      cond.push(`${col}::text ILIKE ${b.add('%' + String(f.value).replace(/[\\%_]/g, '\\$&') + '%')} ESCAPE '\\'`);
+      cond.push(`${col}::text ILIKE ${b.add('%' + likeEscape(String(f.value)) + '%')} ESCAPE '\\'`);
     } else {
       const op = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[f.op];
       if (!op) throw new ToolError('invalid_param', 'invalid_filter', 'unknown operator');
@@ -164,6 +186,49 @@ export function resolveSql(q: ResolveQuery): Statement | null {
 SELECT pg_catalog.now() AS snapshot, (SELECT count(*) FROM hits) AS total, (SELECT count(DISTINCT asset_id) FROM hits) AS assets,
   (SELECT COALESCE(jsonb_agg(jsonb_build_object('view', h.view_id, 'key', h.row_key, 'asset', h.asset_id, 'values', h.row_body, 'stale', h.stale) ORDER BY h.view_id, h.row_key), '[]'::jsonb)
      FROM (SELECT * FROM hits ORDER BY view_id, row_key LIMIT ${lim}) h) AS rows`,
+    values: b.values,
+  };
+}
+
+/** rc.17: most similar names a resolve_asset that found nothing offers */
+export const SIMILAR_NAMES = 5;
+
+export interface SimilarQuery { schema: string; views: Array<[string, ViewConfig]>; value: string; limit: number }
+
+/**
+ * rc.17: names close to a name that matched nothing, in the same views and name fields resolve searches, so a model with a
+ * one-character typo or a shortened name is offered the candidates instead of searching on its own. A name is close when
+ * it contains the asked text, or the asked text contains it (names of 3 or more characters), or it starts with the asked
+ * text less its last two characters (asked texts of 4 or more characters; this also covers less one). Plain SQL only:
+ * pg_trgm / fuzzystrmatch may not be installed. Hidden name fields are left out, because a suggested name is a value
+ * shown to the caller. Closest first: the smallest length difference (to the whole name or its first FQDN label), then
+ * names that start with the asked text less its last character, then by name; one entry per name regardless of case.
+ */
+export function similarSql(q: SimilarQuery): Statement | null {
+  const b = new Binds();
+  const raw = b.add(q.value);
+  const contains = b.add('%' + likeEscape(q.value) + '%');
+  const near = b.add(likeEscape(q.value.slice(0, -1)) + '%');
+  const prefix = q.value.length >= 4 ? b.add(likeEscape(q.value.slice(0, -2)) + '%') : null;
+  const parts: string[] = [];
+  for (const [viewId, view] of q.views) {
+    for (const f of view.nameFields.filter((x) => !view.hiddenFields.includes(x))) {
+      const c = `v.${id(f)}::text`;
+      parts.push(`SELECT ${c} AS name, '${id(viewId)}'::text AS view_id FROM ${id(q.schema)}.${id(view.object)} v WHERE ${c} <> '' AND (${c} ILIKE ${contains} ESCAPE '\\'`
+        + ` OR (pg_catalog.length(${c}) >= 3 AND pg_catalog.strpos(pg_catalog.lower(${raw}::text), pg_catalog.lower(${c})) > 0)`
+        + `${prefix ? ` OR ${c} ILIKE ${prefix} ESCAPE '\\'` : ''})`);
+    }
+  }
+  if (!parts.length) return null;
+  const lim = b.add(q.limit);
+  return {
+    text: `WITH c AS (${parts.join('\nUNION ALL\n')}),
+g AS (SELECT min(c.name) AS name, jsonb_agg(DISTINCT c.view_id ORDER BY c.view_id) AS views FROM c GROUP BY pg_catalog.lower(c.name)),
+r AS (SELECT g.name, g.views,
+    LEAST(pg_catalog.abs(pg_catalog.length(g.name) - pg_catalog.length(${raw}::text)), pg_catalog.abs(pg_catalog.length(pg_catalog.split_part(g.name, '.', 1)) - pg_catalog.length(${raw}::text))) AS d,
+    CASE WHEN g.name ILIKE ${near} ESCAPE '\\' OR g.name ILIKE ${contains} ESCAPE '\\' THEN 0 ELSE 1 END AS p
+  FROM g ORDER BY d, p, pg_catalog.lower(g.name), g.name LIMIT ${lim})
+SELECT COALESCE(jsonb_agg(jsonb_build_object('name', r.name, 'views', r.views) ORDER BY r.d, r.p, pg_catalog.lower(r.name), r.name), '[]'::jsonb) AS similar FROM r`,
     values: b.values,
   };
 }

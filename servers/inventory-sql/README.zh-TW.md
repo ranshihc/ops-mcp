@@ -16,7 +16,7 @@
 | `location_history` | 某台 VM 在一段時間內登記在哪些宿主 | `vm`、`vm_key`、`window` |
 | `host_vm_history` | 某台宿主在一段時間內承載哪些 VM | `host`、`host_key`、`window` |
 
-篩選條件：`{ "field": ..., "op": "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte", "value": ... }`。時間窗：`{ "last": "7d" }` 或 `{ "start": ..., "end": ... }`，用帶時區的 ISO 8601。
+篩選條件：`{ "field": ..., "op": "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "empty" | "not_empty", "value": ... }`。`empty` 找欄位沒有值的列（`NULL`，字串欄位的 `''` 也算），`not_empty` 找其他的列；這兩個不帶 `value`，其他 `op` 都要帶（需要 v0.1.0-rc.17 以上）。ip 欄位只收 `eq` 或 `in` 加 IPv4 位址；篩選被拒時，訊息會說改送什麼，例如沒有位址的列用 `empty`。時間窗：`{ "last": "7d" }` 或 `{ "start": ..., "end": ... }`，用帶時區的 ISO 8601。
 
 <a id="completeness"></a>
 ## 完整性
@@ -25,10 +25,14 @@
 
 相關範圍是符合條件的列所標的範圍（`rowScopeField`；範圍由來源種類加名稱決定時，例如平台加範圍，再加 `rowKindField` 與 `kindField`），再加上在這個 view 裡完全沒有列的 active 範圍，這樣同步在寫入任何資料前就失敗的來源不會看起來是完整的。沒有符合的列時，由所有 active 範圍決定。沒有範圍欄位的 view 不設 `rowScopeField`，改設 `scopeFilter`（例如 `{"field": "platform", "value": "esxi"}`），由符合條件的 active 範圍決定。列標了同步狀態裡沒有的範圍，或有列沒有標範圍，涵蓋就是 `unknown`。完整時，原因會依舊到新列出每個相關範圍最後一次完整同步的時間；失敗或過期的範圍也會在原因裡附上它最後一次完整同步的時間。
 
+v0.1.0-rc.17 起，list 和 count 結果的原因最後會說這個 view 的資料從哪來：有 `sync` 的 view，說原因裡的範圍就是填這個 view 的同步範圍，以及還有哪些 view（呼叫端能讀的）用同一個同步狀態 `object`；沒有 `sync` 的 view，說沒有設定同步狀態、所以原因裡沒有同步時間。有任何 view 設了 `sync` 時，`list_assets` 和 `count_assets` 的說明會列出哪些 view 由同步填入、哪些沒有同步狀態，問「清冊最後一次同步是什麼時候」一次查詢就能回答。
+
 <a id="identity"></a>
 ## 一台資產還是好幾台
 
 `resolve_asset` 依所有符合的紀錄（不只列出來的那些）計算背後有幾台不同的資產。不同 view 的紀錄，只有在兩個 view 都設定了 `identityField`（同一台機器在各 view 都有相同值的欄位，例如硬體 UUID；可以是隱藏欄位，值不會被回傳），而且值相同時，才算同一台。否則同一個名稱出現在兩個 view 就是 `ambiguous`，每個候選帶一個 `asset` 編號，讓使用者據以選擇。
+
+完全沒有符合時，`resolve_asset` 回 `not_found`（`not_in_inventory`），訊息會說查了哪幾種紀錄（查過的每個 view 的 `label`）。查的是名稱（不是 IPv4 位址）時，還會在同樣的 view 和名稱欄位裡找最多五個相近的名稱：名稱包含查詢字、被查詢字包含（名稱至少 3 個字元），或開頭等於查詢字去掉最後一或兩個字元（查詢字至少 4 個字元）；依相近程度排序，不分大小寫同名只列一次。相近名稱列在訊息和 `facts`（`similarName`、`views`、`labels`）裡；沒有的話訊息會說也沒有相近的名稱。隱藏的名稱欄位只用來找完全相同的名稱，不會被列為相近名稱。不需要任何 PostgreSQL 擴充套件（需要 v0.1.0-rc.17 以上）。
 
 歷史類 tool 一次只回答一台 VM（或宿主）。名稱或位址依「什麼時候用過」找 VM：只採用在時間窗內用過它的 VM。有好幾台時，回 `ambiguous`（`multiple_assets`）並列出它們的 key。沒有任何一台在時間窗內用過、歷史只在其他時間有這個名稱或位址時，回 `ambiguous`（`matched_outside_window`），列出這些 VM 與各自使用的時段（`carriedPeriods`：只合併重疊或首尾相接的紀錄，所以任何間斷，即使很短，都分成兩段；最多列出最靠近時間窗的五段，取自最靠近時間窗的 200 筆匹配紀錄；`carriedPeriodsComplete` 表示是否已全部列出），讓使用者確認；再帶 `vm_key`（或 `host_key`）問一次。確定是哪台 VM 之後，答案包含這台 VM 的 key 在時間窗內的所有紀錄，連舊名稱、舊位址下的紀錄也算在內（改過名會寫在限制裡）。名稱在時間窗外被別台 VM 用過時，只會註明，不會混進答案。帶 `vm_key` 時，這個 key 必須曾經使用過所給的名稱或位址，否則回 `not_found`；只在時間窗外用過時，限制裡會寫明。
 

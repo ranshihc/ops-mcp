@@ -4,9 +4,9 @@ import { z } from 'zod';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { listSql, countSql, resolveSql, historySql, syncSql } from '../src/sql.ts';
+import { listSql, countSql, resolveSql, historySql, similarSql, syncSql } from '../src/sql.ts';
 import { inventoryConfigSchema } from '../src/config.ts';
-import { inventoryTools, syncCompleteness, valueNotesFor } from '../src/tools.ts';
+import { inventoryTools, sourceNote, syncCompleteness, valueNotesFor } from '../src/tools.ts';
 import type { Db, Row } from '../src/db.ts';
 import { mapDbError } from '../src/db.ts';
 import { ToolError } from '../../../shared/src/errors.ts';
@@ -525,7 +525,7 @@ test('byte budget edge cases: a whole result that fits is sent whole; many faile
   assertSchema(c);
   assert.ok(size(c) <= 4096, `${size(c)} bytes`);
   assert.equal(c.count.value, N); assert.equal(c.coverage.source, 'unknown');   // unknown coverage, as before
-  assert.match(c.coverage.reason!, /^240 sync scopes are not complete \(120 cannot be confirmed and 120 failed or are out of date\); for example: .*; 235 more not listed$/);
+  assert.match(c.coverage.reason!, /^240 sync scopes are not complete \(120 cannot be confirmed and 120 failed or are out of date\); for example: .*; 235 more not listed; this view is filled by automatic sync; the sync scopes in this reason are the ones that fill it$/);
   const seen = new Set<string>();
   let cursor: string | null = null, pages = 0;
   do {
@@ -647,6 +647,176 @@ test('history: candidates, no record, empty history, coverage of the asked VM on
   assert.equal(endEdge.status, 'partial'); assert.match(endEdge.coverage.reason!, /from 2026-01-05T00:00:00.000Z to 2026-01-12T00:00:00.000Z/);
   const stale = await run({ latest: '2026-01-10T00:00:00Z', total: 1, keys_chosen: 1, keys_overall: 1, subjects: [subject('vm-001', '2026-01-01T00:00:00Z', '2026-01-10T00:00:00Z')], rows: [seg('2026-01-01T00:00:00Z', '2026-01-10T00:00:00Z')] });
   assert.equal(stale.status, 'partial'); assert.match(stale.coverage.reason!, /last updated at 2026-01-10/);
+});
+
+test('empty / not_empty filters: SQL per field type, no bind value, list and count with group_by (rc.17)', () => {
+  const list = (filters: unknown[]) => listSql({ schema: 'inv', viewId: 'vms', view: vms, filters: filters as never, select: [], limit: 5, offset: 0, maxIn: 3 });
+  const where = (text: string) => /WHERE (.*)\)\nSELECT/.exec(text)?.[1] ?? '';
+  assert.equal(where(list([{ field: 'vm_name', op: 'empty' }]).text), "(v.vm_name IS NULL OR v.vm_name::text = '')");
+  assert.equal(where(list([{ field: 'vm_name', op: 'not_empty' }]).text), "NOT (v.vm_name IS NULL OR v.vm_name::text = '')");
+  assert.equal(where(list([{ field: 'ip', op: 'empty' }]).text), 'v.ip IS NULL');
+  assert.equal(where(list([{ field: 'ip', op: 'not_empty' }]).text), 'NOT v.ip IS NULL');
+  assert.equal(where(list([{ field: 'cpu', op: 'empty' }]).text), 'v.cpu IS NULL');
+  assert.equal(where(list([{ field: 'last_seen', op: 'not_empty' }]).text), 'NOT v.last_seen IS NULL');
+  // a hidden field may filter, also by emptiness
+  assert.equal(where(list([{ field: 'secret_note', op: 'empty' }]).text), "(v.secret_note IS NULL OR v.secret_note::text = '')");
+  // no value is bound: only limit and offset
+  assert.deepEqual(list([{ field: 'ip', op: 'empty' }, { field: 'vm_name', op: 'not_empty' }]).values, [5, 0]);
+  // with another filter, and in count with group_by
+  const mixed = list([{ field: 'cluster', op: 'eq', value: 'cl-a' }, { field: 'ip', op: 'empty' }]);
+  assert.equal(where(mixed.text), 'pg_catalog.lower(v.cluster::text) = pg_catalog.lower($1) AND v.ip IS NULL');
+  const c = countSql({ schema: 'inv', view: vms, filters: [{ field: 'ip', op: 'empty' }], groupBy: ['cluster'], maxGroups: 5, maxIn: 3 });
+  assert.ok(c.text.includes('v WHERE v.ip IS NULL)'), c.text);
+  assert.deepEqual(c.values, [5]);
+});
+
+test('filter refusals say how to fix the call: empty ops take no value, other ops need one, ip and empty-looking values (rc.17)', () => {
+  const msg = (filters: unknown[]) => {
+    try { listSql({ schema: 'inv', viewId: 'vms', view: vms, filters: filters as never, select: [], limit: 5, offset: 0, maxIn: 3 }); return 'none'; } catch (e) {
+      assert.equal((e as ToolError).code, 'invalid_filter'); return (e as ToolError).message;
+    }
+  };
+  const IP = 'ip: ip fields take eq or in with an IPv4 address; rows with no address are found with op "empty" (no value given)';
+  assert.equal(msg([{ field: 'ip', op: 'empty', value: '' }]), 'empty and not_empty take no value; leave value out');
+  assert.equal(msg([{ field: 'vm_name', op: 'not_empty', value: 'x' }]), 'empty and not_empty take no value; leave value out');
+  assert.equal(msg([{ field: 'vm_name', op: 'eq' }]), 'value is required for op eq');
+  assert.equal(msg([{ field: 'cpu', op: 'gt' }]), 'value is required for op gt');
+  for (const v of ['', 'null', 'NULL', 'None', ' none ', 'abc', '192.0.2.300', 5]) {
+    assert.equal(msg([{ field: 'ip', op: 'eq', value: v }]), IP, JSON.stringify(v));
+    assert.equal(msg([{ field: 'ip', op: 'in', value: ['192.0.2.1', v] }]), IP, JSON.stringify(v));
+  }
+  for (const op of ['contains', 'gt', 'lte']) assert.equal(msg([{ field: 'ip', op, value: '192.0.2.1' }]), IP, op);
+  assert.equal(msg([{ field: 'ip', op: 'eq', value: '192.0.2.1' }]), 'none');
+  // a text field: "" is refused with the hint; "null" is a value like any other (it may be a real name)
+  assert.equal(msg([{ field: 'vm_name', op: 'eq', value: '' }]), 'value of vm_name must not be empty; rows with no value are found with op "empty" (no value given)');
+  assert.equal(msg([{ field: 'cluster', op: 'in', value: ['a', ''] }]), 'value of cluster must not be empty; rows with no value are found with op "empty" (no value given)');
+  assert.equal(msg([{ field: 'vm_name', op: 'contains', value: '' }]), 'value of vm_name must not be empty; rows with no value are found with op "empty" (no value given)');
+  assert.equal(msg([{ field: 'vm_name', op: 'eq', value: 'null' }]), 'none');
+  // number / date: an empty-looking value gets the hint, another wrong value does not
+  assert.equal(msg([{ field: 'cpu', op: 'eq', value: 'null' }]), 'value of cpu must be of type number; rows with no value are found with op "empty" (no value given)');
+  assert.equal(msg([{ field: 'last_seen', op: 'lt', value: '' }]), 'value of last_seen must be of type date; rows with no value are found with op "empty" (no value given)');
+  assert.equal(msg([{ field: 'cpu', op: 'eq', value: 'four' }]), 'value of cpu must be of type number');
+  assert.equal(msg([{ field: 'vm_name', op: 'gt', value: 'a' }]), 'comparisons need a number or date field');
+});
+
+test('the filter schema takes empty / not_empty without a value; value notes ignore them (rc.17)', () => {
+  const t = inventoryTools(cfg, fakeDb(() => [])).find((x) => x.name === 'count_assets')!;
+  const filters = t.inputSchema.filters as z.ZodType;
+  assert.equal(filters.safeParse([{ field: 'ip', op: 'empty' }]).success, true);
+  assert.equal(filters.safeParse([{ field: 'ip', op: 'not_empty' }]).success, true);
+  assert.equal(filters.safeParse([{ field: 'ip', op: 'eq', value: '192.0.2.1' }]).success, true);
+  assert.equal(filters.safeParse([{ field: 'ip', op: 'is_null' }]).success, false);
+  const schema = JSON.stringify(z.toJSONSchema(filters));
+  assert.ok(schema.includes('empty / not_empty: the field has no value (null, or \\"\\" for text) / has one; give no value with them'), schema);
+  const view = inventoryConfigSchema.parse({ common: cfg.common, database: cfg.database, views: { v: {
+    object: 'v', label: 'v', key: 'id', fields: { id: 'string', st: 'string' }, valueNotes: { st: { gone: 'a record marked gone' } } } } }).views.v!;
+  assert.deepEqual(valueNotesFor(view, [], [{ field: 'st', op: 'empty' }, { field: 'st', op: 'not_empty' }], false), []);
+});
+
+test('similar names: SQL keeps caller values bound, searches visible name fields only, prefix only for 4+ characters (rc.17)', () => {
+  const st = similarSql({ schema: 'inv', views: [['vms', vms], ['hosts', cfg.views.hosts!]], value: "a_b%c'; --", limit: 5 })!;
+  assert.ok(!st.text.includes("'; --") && !st.text.includes('a_b'), st.text);
+  assert.deepEqual(st.values, ["a_b%c'; --", '%a\\_b\\%c\'; --%', "a\\_b\\%c'; -%", "a\\_b\\%c'; %", 5]);
+  assert.ok(st.text.includes('FROM inv.v_vms v') && st.text.includes('FROM inv.v_hosts v'));
+  assert.ok(st.text.includes('v.vm_name::text ILIKE $2') && st.text.includes('v.hostname::text ILIKE $4'), st.text);
+  assert.ok(!/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|TRUNCATE|COPY)\b/i.test(st.text));
+  assert.ok(!/similarity|levenshtein|pg_trgm|<->/.test(st.text), 'no extension functions');
+  // three characters: contains and contained only, no shortened prefix
+  const short = similarSql({ schema: 'inv', views: [['vms', vms]], value: 'web', limit: 5 })!;
+  assert.deepEqual(short.values, ['web', '%web%', 'we%', 5]);
+  assert.ok(!short.text.includes('$4 ESCAPE') && short.text.includes('LIMIT $4'), short.text);
+  // a hidden name field is never used to suggest a name; no visible name field, no statement
+  const hidden = { ...vms, nameFields: ['vm_name', 'secret_note'] };
+  assert.ok(!similarSql({ schema: 'inv', views: [['vms', hidden]], value: 'web-01', limit: 5 })!.text.includes('secret_note'));
+  assert.equal(similarSql({ schema: 'inv', views: [['vms', { ...vms, nameFields: ['secret_note'] }]], value: 'web-01', limit: 5 }), null);
+});
+
+test('resolve_asset not found: similar names or none, the kinds of records searched, IP lookups (rc.17)', async () => {
+  const rt = makeRuntime(cfg.common);
+  const all = toCaller(cfg.common.callers[0]!);
+  const snapshot = '2026-01-10T00:00:00Z';
+  const run = async (similar: unknown, nameOrIp: string, caller = all, args: Record<string, unknown> = {}) => {
+    const sqls: string[] = [];
+    const db = fakeDb((text) => { sqls.push(text); return text.includes('AS similar') ? [{ similar }] : [{ snapshot, total: 0, assets: 0, rows: [] }]; });
+    const tool = inventoryTools(cfg, db).find((x) => x.name === 'resolve_asset')!;
+    const r = await runTool(tool, { name_or_ip: nameOrIp, ...args }, caller, cfg.common, rt);
+    assertSchema(r);
+    return { r, sqls };
+  };
+  const found = await run([{ name: 'srv-ab-001', views: ['vms'] }, { name: 'srv-ab-002', views: ['hosts', 'vms'] }], 'srv-ab-00');
+  assert.equal(found.r.status, 'not_found'); assert.equal(found.r.reason?.code, 'not_in_inventory');
+  assert.equal(found.r.reason?.message, '"srv-ab-00" is not in the granted inventory views (searched: Virtual machines, Hosts); this says nothing about whether it exists. '
+    + 'No exact match; similar names: srv-ab-001, srv-ab-002 (ask which one is meant)');
+  assert.deepEqual(found.r.facts, [
+    { similarName: 'srv-ab-001', views: ['vms'], labels: ['Virtual machines'] },
+    { similarName: 'srv-ab-002', views: ['hosts', 'vms'], labels: ['Hosts', 'Virtual machines'] }]);
+  assert.deepEqual([found.r.count.value, found.r.count.unit], [0, 'matching records']);
+  assert.equal(found.sqls.length, 2); assert.ok(found.sqls[1]!.includes('AS similar'));
+  const none = await run([], 'ghost-99');
+  assert.equal(none.r.reason?.message, '"ghost-99" is not in the granted inventory views (searched: Virtual machines, Hosts); this says nothing about whether it exists. No similar name either');
+  assert.deepEqual(none.r.facts, []);
+  // an IP lookup reads no similar names
+  const ip = await run([{ name: 'x', views: ['vms'] }], '192.0.2.250');
+  assert.equal(ip.r.reason?.message, '"192.0.2.250" is not in the granted inventory views (searched: Virtual machines, Hosts); this says nothing about whether it exists');
+  assert.equal(ip.sqls.length, 1); assert.deepEqual(ip.r.facts, []);
+  // one view asked for, or a caller granted one view: only that view is searched and named
+  const one = await run([], 'ghost-99', all, { view: 'hosts' });
+  assert.match(one.r.reason!.message, /\(searched: Hosts\)/); assert.ok(!one.sqls[1]!.includes('v_vms'));
+  const limited = toCaller({ ...cfg.common.callers[1]!, tools: ['*'] });
+  const lim = await run([], 'ghost-99', limited);
+  assert.match(lim.r.reason!.message, /\(searched: Virtual machines\)/); assert.ok(!lim.sqls[1]!.includes('v_hosts'));
+  // a view without name fields is not named for a name lookup
+  const noName = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, hosts: { ...cfg.views.hosts!, nameFields: [] } } });
+  const dbn = fakeDb((text) => (text.includes('AS similar') ? [{ similar: [] }] : [{ snapshot, total: 0, assets: 0, rows: [] }]));
+  const rn = await runTool(inventoryTools(noName, dbn).find((x) => x.name === 'resolve_asset')!, { name_or_ip: 'ghost' }, all, cfg.common, rt);
+  assert.match(rn.reason!.message, /\(searched: Virtual machines\);/);
+});
+
+test('sync note: the scopes fill this view, views sharing the sync status, views without sync have no sync time (rc.17)', async () => {
+  const rt = makeRuntime(cfg.common);
+  const all = toCaller(cfg.common.callers[0]!);
+  const limited = toCaller({ ...cfg.common.callers[1]!, tools: ['*'] });
+  const snapshot = '2026-01-10T00:00:00Z';
+  const db = fakeDb((text) => text.includes('sync_status') ? [{ scope: 'site-a', state: 'success', completed_at: '2026-01-09T20:00:00Z', active: true }]
+    : text.includes('group_total') ? [{ snapshot, total: 1, stale: 0, scopes: ['site-a'], groups: [], group_total: 0 }]
+      : [{ snapshot, total: 1, stale: 0, scopes: ['site-a'], rows: [{ vm_id: 'v1' }] }]);
+  const call = async (c: typeof cfg, tool: string, view: string, caller = all) => {
+    const r = await runTool(inventoryTools(c, db).find((x) => x.name === tool)!, { view }, caller, c.common, rt);
+    assertSchema(r);
+    return r.coverage.reason!;
+  };
+  const FILLED = 'this view is filled by automatic sync; the sync scopes in this reason are the ones that fill it';
+  for (const tool of ['list_assets', 'count_assets']) {
+    assert.equal(await call(cfg, tool, 'vms'), `every involved sync scope completed within 3 days; last complete sync: site-a at 2026-01-09T20:00:00.000Z; values are as of the last sync, not live; ${FILLED}`);
+    assert.equal(await call(cfg, tool, 'hosts'), 'the deployer declares this inventory complete; values are as recorded, not live; no sync status is configured for this view, so this reason gives no sync time');
+  }
+  // a second view on the same sync status is named, to callers that may read it
+  const two = inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, hosts: { ...cfg.views.hosts!, declaredCompleteness: 'unknown',
+    sync: { object: 'sync_status', scopeField: 'scope', stateField: 'last_state', completedAtField: 'last_complete_at', activeField: 'active', scopeFilter: { field: 'scope', value: 'site-a' } } } } });
+  assert.ok((await call(two, 'list_assets', 'vms')).endsWith(`${FILLED}; views hosts are filled from the same sync status`));
+  assert.ok((await call(two, 'count_assets', 'hosts')).endsWith(`${FILLED}; views vms are filled from the same sync status`));
+  assert.ok((await call(two, 'list_assets', 'vms', limited)).endsWith(FILLED));
+  // another sync status object is not "the same"
+  const other = inventoryConfigSchema.parse({ ...two, views: { ...two.views, hosts: { ...two.views.hosts!, sync: { ...two.views.hosts!.sync!, object: 'other_status' } } } });
+  assert.ok((await call(other, 'list_assets', 'vms')).endsWith(FILLED));
+  assert.equal(sourceNote(two, 'vms', two.views.vms!, () => true), `${FILLED}; views hosts are filled from the same sync status`);
+});
+
+test('list and count descriptions say which views automatic sync fills, once, from the configuration (rc.17)', () => {
+  const desc = (c: typeof cfg) => Object.fromEntries(inventoryTools(c, fakeDb(() => [])).map((t) => [t.name, t.description]));
+  const SENT = ' Views filled by automatic sync: vms; no sync status configured: hosts; any result of a synced view gives the last complete sync time of each sync scope in coverage.reason.';
+  const d = desc(cfg);
+  assert.ok(d.list_assets!.endsWith(`use next_cursor (nextCursor) to page.${SENT}`), d.list_assets);
+  assert.ok(d.count_assets!.endsWith(`(fields as listed in list_assets).${SENT}`), d.count_assets);
+  for (const n of ['resolve_asset', 'asset_relations', 'location_history']) assert.ok(!d[n]!.includes('automatic sync'), n);
+  const s = { object: 'sync_status', scopeField: 'scope', stateField: 'last_state', completedAtField: 'last_complete_at' };
+  const both = desc(inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, hosts: { ...cfg.views.hosts!, sync: s } } }));
+  assert.ok(both.list_assets!.includes(' Views filled by automatic sync: vms, hosts (one shared sync status); any result of a synced view'), both.list_assets);
+  const apart = desc(inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, hosts: { ...cfg.views.hosts!, sync: { ...s, object: 'other' } } } }));
+  assert.ok(apart.count_assets!.includes(' Views filled by automatic sync: vms, hosts; any result'), apart.count_assets);
+  // no view with sync: nothing is added
+  const plain = desc(inventoryConfigSchema.parse({ ...cfg, views: { ...cfg.views, vms: { ...cfg.views.vms!, sync: undefined } } }));
+  assert.ok(!plain.list_assets!.includes('automatic sync') && !plain.count_assets!.includes('automatic sync'));
 });
 
 test('config.example.json is a valid configuration', async () => {

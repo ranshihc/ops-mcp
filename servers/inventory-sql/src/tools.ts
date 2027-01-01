@@ -10,7 +10,9 @@ import {
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import type { InventoryConfig, ViewConfig } from './config.ts';
 import type { Db, Row, RunStatement } from './db.ts';
-import { countSql, HISTORY_CANDIDATES, HISTORY_PERIOD_ROWS, historySql, listSql, relationSql, resolveSql, syncSql, type Filter, type ScopeKey } from './sql.ts';
+import {
+  countSql, HISTORY_CANDIDATES, HISTORY_PERIOD_ROWS, historySql, listSql, relationSql, resolveSql, SIMILAR_NAMES, similarSql, syncSql, type Filter, type ScopeKey,
+} from './sql.ts';
 
 const SYSTEM = 'postgresql';
 const SCOPE = 'views';
@@ -19,8 +21,9 @@ const HISTORY_ID = 'history';
 const scalar = z.union([z.string().max(256), z.number(), z.boolean()]);
 const filterOf = (valueHelp: string) => z.object({
   field: z.string().max(63).describe('a field of the view'),
-  op: z.enum(['eq', 'in', 'contains', 'gt', 'gte', 'lt', 'lte']),
-  value: z.union([scalar, z.array(scalar).max(200)]).describe(valueHelp),
+  // rc.17: empty / not_empty ask for rows with or without a value, so value is optional (required by every other op)
+  op: z.enum(['eq', 'in', 'contains', 'gt', 'gte', 'lt', 'lte', 'empty', 'not_empty']).describe('empty / not_empty: the field has no value (null, or "" for text) / has one; give no value with them'),
+  value: z.union([scalar, z.array(scalar).max(200)]).optional().describe(valueHelp),
 }).strict();
 const windowInput = z.object({
   last: z.string().max(8).optional().describe('e.g. "24h", "7d"; or give start and end'),
@@ -126,11 +129,24 @@ function filtersOf(input: unknown, max: number): Filter[] {
   return input as Filter[];
 }
 
-async function withSync(run: RunStatement, cfg: InventoryConfig, view: ViewConfig, scopesJson: unknown, snapshotMs: number) {
-  if (!view.sync) return syncCompleteness(view, [], snapshotMs);
+/** rc.17: where the records of a view come from, from the configuration. A model asked when the inventory last synced
+ *  read the sync times in one result and still asked every other view: the reason now says that its scopes are the ones
+ *  that fill the view, which views share the same sync status, and for a view without sync that it has none. */
+export function sourceNote(cfg: InventoryConfig, viewId: string, view: ViewConfig, mayRead: (viewId: string) => boolean): string {
+  if (!view.sync) return 'no sync status is configured for this view, so this reason gives no sync time';
+  const object = view.sync.object;
+  const shared = Object.entries(cfg.views).filter(([id, v]) => id !== viewId && v.sync?.object === object && mayRead(id)).map(([id]) => id);
+  return 'this view is filled by automatic sync; the sync scopes in this reason are the ones that fill it'
+    + (shared.length ? `; views ${shared.join(', ')} are filled from the same sync status` : '');
+}
+
+async function withSync(run: RunStatement, cfg: InventoryConfig, ctx: ToolContext, viewId: string, view: ViewConfig, scopesJson: unknown, snapshotMs: number) {
+  const note = sourceNote(cfg, viewId, view, (id) => ctx.caller.allowsScope(SCOPE, id));
+  const said = (c: { source: CoverageSource; reason: string }) => ({ source: c.source, reason: `${c.reason}; ${note}` });
+  if (!view.sync) return said(syncCompleteness(view, [], snapshotMs));
   const scopes: ScopeKey[] = Array.isArray(scopesJson)
     ? scopesJson.map((x): ScopeKey => (Array.isArray(x) ? [x[0] == null ? null : String(x[0]), x[1] == null ? null : String(x[1])] : x == null ? null : String(x))) : [];
-  return syncCompleteness(view, await run(syncSql(cfg.schema, view, scopes)), snapshotMs, scopes);
+  return said(syncCompleteness(view, await run(syncSql(cfg.schema, view, scopes)), snapshotMs, scopes));
 }
 
 /** The deployer's sentences for the noted values a result filters on or holds (in its rows or group keys), each once:
@@ -240,6 +256,15 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
   const relList = Object.entries(cfg.relations).map(([id, r]) => `${id} (${r.label})`).join('; ');
   // the deployer's guide of each view, after the view list (a label is a short name; a guide may be a few sentences)
   const guides = Object.entries(cfg.views).filter(([, v]) => v.guide).map(([id, v]) => ` About ${id}: ${v.guide}`).join('');
+  // rc.17: which views automatic sync fills and which have no sync status, said once from the configuration, so a model asked
+  // when the inventory last synced makes one call instead of one per view (left out when no view has sync)
+  const synced = Object.entries(cfg.views).filter(([, v]) => v.sync).map(([id]) => id);
+  const noSync = Object.entries(cfg.views).filter(([, v]) => !v.sync).map(([id]) => id);
+  const syncObjects = new Set(Object.values(cfg.views).flatMap((v) => (v.sync ? [v.sync.object] : [])));
+  const syncLine = synced.length
+    ? ` Views filled by automatic sync: ${synced.join(', ')}${synced.length > 1 && syncObjects.size === 1 ? ' (one shared sync status)' : ''}`
+      + `${noSync.length ? `; no sync status configured: ${noSync.join(', ')}` : ''}; any result of a synced view gives the last complete sync time of each sync scope in coverage.reason.`
+    : '';
   const common = { system: SYSTEM, timeoutMs: L.toolTimeoutMs };
   const init = (ctx: ToolContext) => ({ requestId: ctx.requestId, system: SYSTEM, api: 'sql' });
   const tx = <T>(ctx: ToolContext, fn: (run: RunStatement) => Promise<T>) => db.readOnly(Math.min(L.statementTimeoutMs, ctx.remainingMs()), fn);
@@ -262,7 +287,12 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         if (!views.length) throw new ToolError('denied', 'scope_not_granted', 'this caller may not read any view');
         const st = resolveSql({ schema: cfg.schema, views, value: t.value, kind: t.kind, limit: L.maxResolveRows });
         if (!st) throw new ToolError('unsupported', 'no_matching_fields', `no view can be searched by ${t.kind === 'ip' ? 'IP' : 'name'}`);
-        const row = one(await tx(ctx, (run) => run(st)));
+        // rc.17: when nothing matches a name, the similar names are read in the same transaction (one more statement)
+        const { row, similar } = await tx(ctx, async (run) => {
+          const row = one(await run(st));
+          const sim = num(row.total) === 0 && t.kind === 'name' ? similarSql({ schema: cfg.schema, views, value: t.value, limit: SIMILAR_NAMES }) : null;
+          return { row, similar: sim ? (one(await run(sim)).similar as Array<{ name: unknown; views: unknown }> | undefined) ?? [] : null };
+        });
         const total = num(row.total), assets = num(row.assets), hits = (row.rows as Array<Record<string, unknown>>) ?? [];
         const snapshot = iso(row.snapshot);
         const r = baseResult(init(ctx));
@@ -273,7 +303,22 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         r.facts = hits.map((h) => ({ asset: assetNo.get(String(h.asset)), view: h.view, key: h.key, label: cfg.views[String(h.view)]?.label, stale: h.stale === true, values: h.values }));
         r.count = exactCount(total, 'matching records');
         r.coverage = { source: 'full', reason: 'searched every granted view that has name or IP fields; values are as recorded, not live', truncated: { ...noTruncation(), byRows: hits.length < total } };
-        if (total === 0) return errorResult(init(ctx), 'not_found', 'not_in_inventory', `"${t.value}" is not in the granted inventory views; this says nothing about whether it exists`, { time: r.time, coverage: r.coverage });
+        if (total === 0) {
+          // rc.17: say which kinds of records were searched (a datastore or an account name is not looked for here), and
+          // offer the similar names, or say there are none, so the model asks the user instead of searching on its own
+          const searched = views.filter(([, v]) => (t.kind === 'ip' ? v.ipFields : v.nameFields).length).map(([, v]) => v.label);
+          const close = (similar ?? []).map((s) => ({
+            similarName: String(s.name),
+            views: Array.isArray(s.views) ? s.views.map(String) : [],
+          }));
+          const tail = t.kind === 'ip' ? ''
+            : close.length ? `. No exact match; similar names: ${close.map((s) => s.similarName).join(', ')} (ask which one is meant)`
+              : '. No similar name either';
+          return errorResult(init(ctx), 'not_found', 'not_in_inventory',
+            `"${t.value}" is not in the granted inventory views (searched: ${searched.join(', ')}); this says nothing about whether it exists${tail}`,
+            { time: r.time, coverage: r.coverage, count: exactCount(0, 'matching records'),
+              facts: close.map((s) => ({ ...s, labels: s.views.map((v) => cfg.views[v]?.label ?? v) })) });
+        }
         const viewsHit = new Set(hits.map((h) => String(h.view)));
         if (assets > 1) {
           // decided on every matching record (not only the listed ones); records of different views are one asset only
@@ -307,7 +352,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       name: 'list_assets',
       title: 'List assets of an inventory view',
       description: `List records of one inventory view with optional filters. Views: ${viewList}. `
-        + `count is the exact number of matching records; use next_cursor (nextCursor) to page.${guides}`,
+        + `count is the exact number of matching records; use next_cursor (nextCursor) to page.${syncLine}${guides}`,
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),
@@ -330,7 +375,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         const { row, completeness } = await tx(ctx, async (run) => {
           const row = one(await run(st));
           const snap = Date.parse(iso(row.snapshot) ?? '') || Date.now();
-          return { row, completeness: await withSync(run, cfg, view, row.scopes, snap) };
+          return { row, completeness: await withSync(run, cfg, ctx, viewId, view, row.scopes, snap) };
         });
         const total = num(row.total), rows = (row.rows as Row[]) ?? [];
         const r = baseResult(init(ctx));
@@ -362,7 +407,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
       description: 'Count records of one inventory view, optionally grouped by up to 2 fields. It returns counts: the total, or the '
         + `count of each group with the group's values; only the ${L.maxGroups} largest groups are listed. `
         + (listShown ? 'To list records (names, IPs, a table), use list_assets. ' : '')
-        + `Views: ${countViews}.${guides}`,
+        + `Views: ${countViews}.${syncLine}${guides}`,
       inputSchema: {
         view: z.string().max(63),
         filters: z.array(filterInput).max(L.maxFilters).optional(),
@@ -376,7 +421,7 @@ export function inventoryTools(cfg: InventoryConfig, db: Db): ToolDef[] {
         const { row, completeness } = await tx(ctx, async (run) => {
           const row = one(await run(st));
           const snap = Date.parse(iso(row.snapshot) ?? '') || Date.now();
-          return { row, completeness: await withSync(run, cfg, view, row.scopes, snap) };
+          return { row, completeness: await withSync(run, cfg, ctx, viewId, view, row.scopes, snap) };
         });
         const groups = (row.groups as Array<{ key: unknown; count: unknown }>) ?? [];
         const groupTotal = num(row.group_total);

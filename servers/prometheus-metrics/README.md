@@ -11,7 +11,9 @@ Read-only MCP server over the Prometheus HTTP API. The deployer writes the PromQ
 |---|---|---|
 | `metric_stats` | average, maximum with its time, minimum and last value of one metric for one target | `target`, `metric`, `layer`, `window` |
 | `metric_rank` | top or bottom targets by average, maximum or minimum, or every target past a threshold | `metric`, `layer`, `window`, `stat`, `order`, `top_n`, `threshold` |
-| `target_list` | the targets currently present in a layer | `layer`, `contains` |
+| `target_list` | the targets currently present in a layer, or in every layer when `layer` is left out | `layer`, `contains` |
+
+Without `layer`, `target_list` reads every layer (one presence query each, sent together, inside the caller's scope) and gives each name with its `layer`; a name present in two layers is listed once per layer, and a limitation says how many such names there are. `count` and `maxSeries` apply to the combined list, sorted by name and then layer. When some layers cannot be read, the others are listed, the result is `partial`, its reason names the layers that failed, and `count` is a `lower_bound`; when no layer can be read, the result is `failed`, as with one layer. With `layer`, the rows carry only `target`, as before.
 
 <a id="grid"></a>
 ## One grid for every number

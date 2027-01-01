@@ -190,6 +190,18 @@ def test_tasks_of_the_window(env: Env, changes: dict[str, Any]) -> None:
     assert bad['status'] == 'failed' and bad['reason']['code'] == 'source_shape'
 
 
+def test_a_window_too_long_names_the_oldest_event_vcenter_keeps_rc17(env: Env, changes: dict[str, Any]) -> None:
+    oldest, read = env.src.oldest_kept('events', time.monotonic() + 10)
+    assert read and oldest and oldest <= iso(changes['t0'])
+    r = env.call('recent_vm_moves', {'window': {'last': '40d'}})
+    assert r['reason']['code'] == 'window_too_long'
+    assert r['reason']['message'] == f'the window may be at most 31 days; vCenter keeps history only from {oldest}; events before that are not known'
+    # a limited caller: the refusal as before
+    assert env.call('recent_vm_moves', {'window': {'last': '40d'}}, 'c1')['reason']['message'] == 'the window may be at most 31 days'
+    tasks, tread = env.src.oldest_kept('tasks', time.monotonic() + 10)
+    assert tread and tasks
+
+
 def test_wrong_password_unreachable_vcenter_and_expired_session(changes: dict[str, Any]) -> None:
     wrong = Env(make_cfg(password='wrong'))
     bad = wrong.call('cluster_summary', {})

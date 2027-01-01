@@ -82,8 +82,13 @@ export async function startFakePrism(init: { cluster: Row; hosts?: Row[]; vms?: 
       return json(200, list(fake.vms, offset, length, fake.pageCap));
     }
     if (req.method === 'GET' && path === '/alerts') {
-      const s = Number(query.start_time_in_usecs), e = Number(query.end_time_in_usecs);
       const page = Number(query.page), count = Number(query.count);
+      if (query.start_time_in_usecs === undefined && query.end_time_in_usecs === undefined) {
+        // rc.17: like Prism (probe of 2026-12-30): without a time range, every alert it holds, newest first
+        const at = (a: Row) => (typeof a.created_time_stamp_in_usecs === 'number' ? a.created_time_stamp_in_usecs : 0);
+        return json(200, list([...fake.alerts].sort((x, y) => at(y) - at(x)), (page - 1) * count, count));
+      }
+      const s = Number(query.start_time_in_usecs), e = Number(query.end_time_in_usecs);
       // like Prism: the end of the range is inclusive
       const hit = fake.alerts.filter((a) => typeof a.created_time_stamp_in_usecs !== 'number' || ((a.created_time_stamp_in_usecs as number) >= s && (a.created_time_stamp_in_usecs as number) <= e));
       return json(200, list(hit, (page - 1) * count, count));

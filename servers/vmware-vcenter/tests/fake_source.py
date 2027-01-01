@@ -114,6 +114,7 @@ class FakeSource:
         self.task_rows = copy.deepcopy(TASKS)
         self.oldest: str | None = '2025-12-01T00:00:00.000Z'
         self.oldest_read = True
+        self.oldest_tasks: str | None = None  # rc.17: oldest_kept() of tasks when set (else `oldest`), to tell the kinds apart
         self.stopped: str | None = None
         self.stall = 0  # this many reads find nothing before their deadline
         self.slow_reads: dict[int, float] = {}  # history read number (0-based) -> seconds it blocks before answering
@@ -174,6 +175,11 @@ class FakeSource:
         self._gate()
         rows = [e for e in self.events_rows if e['type'] in types and (not vm_id or e['vmId'] == vm_id)]
         return self._read(rows, 'time', begin_ms, end_ms, limit, with_oldest, after)
+
+    def oldest_kept(self, kind: str, deadline: float) -> tuple[str | None, bool]:
+        self.calls.append(('oldest_kept', kind))
+        self._gate()
+        return self.oldest_tasks if kind == 'tasks' and self.oldest_tasks else self.oldest, self.oldest_read
 
     def tasks(self, begin_ms: int, end_ms: int, entity: tuple[str, str] | None, limit: int, deadline: float,
               with_oldest: bool = True, after: HistoryKey | None = None) -> HistoryRead:
