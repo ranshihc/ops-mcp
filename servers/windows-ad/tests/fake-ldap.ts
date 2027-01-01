@@ -14,7 +14,9 @@ export { makeCert } from '../../../shared/tests/cert.ts';
 export interface FakeEntry { dn: string; attrs: Record<string, string[]> }
 export type FilterTree =
   | ['and', FilterTree[]] | ['or', FilterTree[]] | ['not', FilterTree]
-  | ['eq', string, string] | ['ge', string, string] | ['sub', string, string | null, string[], string | null] | ['pres', string];
+  | ['eq', string, string] | ['ge', string, string] | ['sub', string, string | null, string[], string | null] | ['pres', string]
+  // rc.17: an extensible match (matching rule, attribute, value); the fake knows the bitwise AND rule of Active Directory
+  | ['ext', string, string, string];
 /** `secure`: the connection was TLS when the operation arrived (always for ldaps; after StartTLS for starttls) */
 export interface Op { op: string; base?: string; scope?: string; filter?: FilterTree; attrs?: string[]; sizeLimit?: number; dn?: string; secure?: boolean; paged?: { size: number; cookie: string } }
 
@@ -32,8 +34,13 @@ export interface FakeLdapOptions {
   paging?: boolean;
   /** answer a search after this many milliseconds */
   delayMs?: number;
+  /** rc.17 r2: answer a search after the milliseconds this returns (instead of delayMs), e.g. only the registered-controller search */
+  searchDelayMs?: (op: Op) => number;
   /** a search below one of these bases is refused with "insufficient access" */
   denyBases?: string[];
+  /** rc.17: answer a search with this LDAP result code (no entries) when the function returns one, e.g. 50 insufficient access;
+   *  -1 closes the connection instead of answering */
+  refuseSearch?: (op: Op) => number | null;
   /** close the connection when a search arrives */
   dropOnSearch?: boolean;
   /** close the connection right after answering this many searches (counted over the server's life) */
@@ -66,6 +73,12 @@ export function evalFilter(f: FilterTree, e: FakeEntry): boolean {
     case 'or': return f[1].some((x) => evalFilter(x, e));
     case 'not': return !evalFilter(f[1], e);
     case 'pres': return attrOf(e, f[1]).length > 0;
+    // rc.17: LDAP_MATCHING_RULE_BIT_AND (1.2.840.113556.1.4.803): every bit of the value is set in the attribute
+    case 'ext': {
+      if (f[1] !== '1.2.840.113556.1.4.803') return false;
+      const want = BigInt(f[3]);
+      return attrOf(e, f[2]).some((v) => /^-?\d+$/.test(v) && (BigInt(v) & want) === want);
+    }
     case 'eq': return attrOf(e, f[1]).some((v) => lc(v) === lc(f[2]));
     // integers (lockoutTime and other FILETIME values) compare as numbers, anything else as text
     case 'ge': return attrOf(e, f[1]).some((v) => (/^-?\d+$/.test(v) && /^-?\d+$/.test(f[2]) ? BigInt(v) >= BigInt(f[2]) : v >= f[2]));
@@ -112,6 +125,14 @@ function parseFilter(t: Tlv): FilterTree {
     case 0xa3: { const [a, v] = children(t.value) as [Tlv, Tlv]; return ['eq', str(a), str(v)]; }
     case 0xa5: { const [a, v] = children(t.value) as [Tlv, Tlv]; return ['ge', str(a), str(v)]; }
     case 0x87: return ['pres', str(t)];
+    case 0xa9: {
+      // rc.17: MatchingRuleAssertion: [1] matchingRule, [2] type, [3] matchValue, [4] dnAttributes
+      let rule = '', type = '', value = '';
+      for (const part of children(t.value)) {
+        if (part.tag === 0x81) rule = str(part); else if (part.tag === 0x82) type = str(part); else if (part.tag === 0x83) value = str(part);
+      }
+      return ['ext', rule, type, value];
+    }
     case 0xa4: {
       const [a, seq] = children(t.value) as [Tlv, Tlv];
       let initial: string | null = null, final: string | null = null;
@@ -263,11 +284,15 @@ export async function startFakeLdap(options: FakeLdapOptions): Promise<FakeLdap>
         const filter = parseFilter(filterT);
         const want = children(attrsT.value).map(str);
         const paged = options.paging === false ? null : pagedOf(ctrlT);
-        fake.ops.push({ op: 'search', base: baseDN, scope, filter, attrs: want, sizeLimit, secure: isSecure(), ...(paged ? { paged } : {}) });
+        const searchOp: Op = { op: 'search', base: baseDN, scope, filter, attrs: want, sizeLimit, secure: isSecure(), ...(paged ? { paged } : {}) };
+        fake.ops.push(searchOp);
         fake.searches++;
         if (options.dropOnSearch) { kill(); return; }
         const answer = () => {
           if (sock.destroyed) return;
+          const refused = options.refuseSearch?.(searchOp) ?? null;
+          if (refused === -1) { kill(); return; }
+          if (refused !== null) { sock.write(result(0x65, id, refused, 'refused by the test')); return; }
           if ((options.denyBases ?? []).some((b) => lc(baseDN) === lc(b))) { sock.write(result(0x65, id, 50, 'insufficient access')); return; }
           const pool: FakeEntry[] = baseDN === '' && scope === 'base'
             ? [{ dn: '', attrs: options.rootDse ?? {} }]
@@ -289,7 +314,8 @@ export async function startFakeLdap(options: FakeLdapOptions): Promise<FakeLdap>
           sock.write(result(0x65, id, hits.length > cap ? 4 : 0));
           if (options.dropAfterSearches !== undefined && fake.searches >= options.dropAfterSearches) setTimeout(kill, 5);
         };
-        if (options.delayMs) setTimeout(answer, options.delayMs); else answer();
+        const wait = options.searchDelayMs?.(searchOp) ?? options.delayMs ?? 0;
+        if (wait) setTimeout(answer, wait); else answer();
       } else {
         fake.ops.push({ op: 'other:0x' + opT.tag.toString(16) });
         sock.write(result(0x65, id, 2, 'protocol error'));

@@ -48,6 +48,10 @@ MOREF = {'vm': re.compile(r'vm-\d{1,12}'), 'host': re.compile(r'host-\d{1,12}')}
 UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 CANDIDATES = 20
 DATASTORE_VMS_SHOWN = 200   # one datastore: at most this many VMs are named (rc.14)
+CLUSTER_NAMES_SHOWN = 20    # a cluster name not found: at most this many visible cluster names are offered (rc.17)
+# rc.17: added where a VM lookup finds nothing, so a model that asked with a datastore or cluster name goes to the tool
+# that reads it instead of trying other VM tools
+NOT_A_VM_HINT = 'only VMs are looked up here; datastores are read with datastore_usage and clusters with cluster_summary'
 ROLE = {**{t.split('.')[-1]: 'landing' for t in MOVE_LANDING}, **{t: 'created' for t in MOVE_CREATED}}
 TASK_STATES = ('success', 'error', 'running', 'queued')
 POWER_STATES = ('poweredOn', 'poweredOff', 'suspended')
@@ -80,6 +84,11 @@ def _short(s: str) -> str:
 
 def _parse_ms(iso: str) -> int:
     return round(datetime.fromisoformat(iso).timestamp() * 1000)
+
+
+def _pct(x: float) -> str:
+    """A percent as written in the text: 80, 80.5 (no exponent, no trailing zeros)."""
+    return f'{x:f}'.rstrip('0').rstrip('.')
 
 
 
@@ -142,6 +151,18 @@ class View:
 def _glob(pattern: str, value: str) -> bool:
     from ops_mcp_shared import glob_match
     return glob_match(pattern, value)
+
+
+def _no_cluster_message(view: View) -> str:
+    """rc.17: a cluster name that is not found comes with the names this caller may see, so a model that guessed a name
+    picks the right one instead of guessing again. Only names from the caller's own view: nothing outside its scope."""
+    names = sorted({n for n in (c.get('name') for c in view.clusters.values()) if isinstance(n, str) and n},
+                   key=lambda n: (_norm(n), n))
+    if not names:
+        return 'no cluster visible to this server has this name; this caller sees no cluster'
+    more = len(names) - CLUSTER_NAMES_SHOWN
+    return (f'no cluster visible to this server has this name; clusters visible to this caller: '
+            f'{", ".join(names[:CLUSTER_NAMES_SHOWN])}' + (f' and {more} more' if more > 0 else ''))
 
 
 # ---- shaping -------------------------------------------------------------------------------------------------------
@@ -234,7 +255,8 @@ class Tools:
         if not matches:
             return None, self._err(ctx, api, 'not_found', 'not_in_inventory',
                                    f'no VM visible to this server matches "{value}"; this says nothing about VMs the '
-                                   'vCenter account or the caller cannot see', time=time_, limitations=view.scope_notes())
+                                   f'vCenter account or the caller cannot see; {NOT_A_VM_HINT}', time=time_,
+                                   limitations=view.scope_notes())
         if len(matches) > 1:
             r = self._err(ctx, api, 'ambiguous', 'multiple_assets',
                           f'{len(matches)} VMs match "{value}"; ask which one is meant, then call again with its id',
@@ -246,12 +268,13 @@ class Tools:
         return matches[0][0], None
 
     def _page(self, ctx: ToolContext, tool: str, args: dict[str, Any], r: dict[str, Any], rows: list[dict[str, Any]],
-              limit: int, complete: bool) -> dict[str, Any]:
+              limit: int, complete: bool, population: str | None = None) -> dict[str, Any]:
         """One page of rows with a cursor that continues after the last row delivered."""
         offset = ctx.cursors.decode(args['cursor'], ctx.caller.name, tool, args, now_ms()) if args.get('cursor') else 0
         page = rows[offset:offset + limit]
         r['facts'] = page
-        r['count'] = exact_count(len(rows), 'rows') if complete else lower_bound_count(len(rows), 'rows')
+        r['count'] = (exact_count(len(rows), 'rows', population) if complete
+                      else lower_bound_count(len(rows), 'rows', population))
         rest = len(rows) - offset
 
         def cursor_for(k: int) -> str | None:
@@ -277,7 +300,7 @@ class Tools:
         if not matches:
             return self._err(ctx, api, 'not_found', 'not_in_inventory',
                              f'no VM visible to this server matches "{value}"; this says nothing about VMs the vCenter '
-                             'account or the caller cannot see', time=r['time'], limitations=r['limitations'])
+                             f'account or the caller cannot see; {NOT_A_VM_HINT}', time=r['time'], limitations=r['limitations'])
         facts = [{**_vm_brief(view, v), 'matchedBy': by} for v, by in matches[:CANDIDATES]]
         if len(matches) > 1:
             out = self._err(ctx, api, 'ambiguous', 'multiple_assets',
@@ -442,8 +465,8 @@ class Tools:
             want = _norm(plain_text(args['cluster'], 'cluster', 80))
             clusters = [c for c in clusters if _norm(c.get('name')) == want]
             if not clusters:
-                return self._err(ctx, api, 'not_found', 'not_in_inventory',
-                                 'no cluster visible to this server has this name', time=r['time'], limitations=r['limitations'])
+                return self._err(ctx, api, 'not_found', 'not_in_inventory', _no_cluster_message(view),
+                                 time=r['time'], limitations=r['limitations'])
         facts = []
         ids: set[str] = set()
         for c in clusters:
@@ -481,17 +504,35 @@ class Tools:
         view = await self._snapshot(ctx, {'datastores', 'vms'} if one else {'datastores'})
         r = self._snapshot_result(ctx, view, api)
         stores = view.datastores
+        floor = args.get('minUsedPercent')
+        # rc.17 r2 (Codex P1-02): datastores that may belong to the clusters asked but cannot be placed: vCenter did not return
+        # which hosts mount them, or which cluster one of their hosts is in. They are not listed and make the answer partial
+        # (a lower bound), so "none is above N %" is never said over them. An unrestricted caller sees how many; a restricted
+        # caller cannot be told about objects outside its clusters, so it gets the same words whatever they are
+        no_mounts = {e['id'] for e in view.snap.errors if e.get('kind') == 'datastore' and e.get('property') == 'host'}
+        no_parent = {e['id'] for e in view.snap.errors if e.get('kind') == 'host' and e.get('property') == 'parent'}
+        unplaced: set[str] = set()
+        unplaced_hidden = bool(view.restricted and (no_mounts or no_parent))
         if 'cluster' in args:
             want = _norm(plain_text(args['cluster'], 'cluster', 80))
-            hid = {h['id'] for h in view.hosts.values() if _norm((view.cluster_of_host(h) or {}).get('name')) == want}
-            if not hid:
-                return self._err(ctx, api, 'not_found', 'not_in_inventory', 'no cluster visible to this server has this name',
+            # rc.17: the cluster is looked up by name first, so a cluster that exists but has no host now is an empty
+            # answer, never a not_found that would list the very name asked for
+            cids = {c['id'] for c in view.clusters.values() if _norm(c.get('name')) == want}
+            if not cids:
+                return self._err(ctx, api, 'not_found', 'not_in_inventory', _no_cluster_message(view),
                                  time=r['time'], limitations=r['limitations'])
-            stores = [d for d in stores if hid & set(d.get('hostIds') or [])]
+            hid = {h['id'] for h in view.hosts.values() if h.get('clusterId') in cids}
+            placed = [d for d in stores if hid & set(d.get('hostIds') or [])]
+            kept = {d['id'] for d in placed}
+            if not view.restricted:
+                unplaced = {d['id'] for d in stores if d['id'] not in kept
+                            and (d['id'] in no_mounts or no_parent & set(d.get('hostIds') or []))}
+            stores = placed
         if 'datastore' in args:
             want = _norm(plain_text(args['datastore'], 'datastore', 200))
             stores = [d for d in stores if _norm(d.get('name')) == want]
-            if not stores:
+            unplaced = {d['id'] for d in view.datastores if d['id'] in unplaced and _norm(d.get('name')) == want}
+            if not stores and not unplaced and not unplaced_hidden:
                 return self._err(ctx, api, 'not_found', 'not_in_inventory', 'no datastore visible to this server has this name',
                                  time=r['time'], limitations=r['limitations'])
         rows = []
@@ -520,8 +561,53 @@ class Tools:
                                             'by name are listed in vms')
         # fullest first; unknown usage last; name breaks ties so pages are stable
         rows.sort(key=lambda x: (x['usedPercent'] is None, -(x['usedPercent'] or 0), _norm(x['name']), x['id']))
+        population: str | None = None
+        unknown_usage = 0
+        if floor is not None:
+            # rc.17: "which datastores are above N %" is answered in one call. The filter is applied before paging and is
+            # bound in the cursor with the other arguments, so pages never mix two levels. A datastore whose used percent
+            # is not known may or may not be at that level: it is not listed, and the count is a lower bound
+            # rc.17 r2 (Codex P1-02): an inaccessible datastore shows the space vCenter saw last, not what it holds now, so
+            # whether it is at the level now is not known either; r3: the same when whether it is accessible was not read
+            # (only a datastore known to be accessible has a current used percent). One test, so the two lists never differ
+            def current(x: dict[str, Any]) -> bool:
+                return x['usedPercent'] is not None and x['accessible'] is True
+            known = [x for x in rows if current(x)]
+            unknown_ids = {x['id'] for x in rows if not current(x)}
+            unknown_usage = len(unknown_ids)
+            rows = [x for x in known if x['usedPercent'] >= floor]
+            population = f'datastores at or above {_pct(floor)}% used'
+            if unknown_usage:
+                r['limitations'].append(f'{unknown_usage} datastore(s) whose used percent is not known now (no free space '
+                                        'reported, or not known to be accessible: vCenter keeps the last value it saw) are not listed, so it '
+                                        f'is not known whether they are at or above {_pct(floor)}%')
+                r['coverage']['source'] = 'partial'
+                r['coverage']['reason'] = 'the used percent of some datastores is not known'
+            if not rows:
+                # the fullest one seen grounds "none is above N %", so the model does not page through to check
+                top = known[0] if known else None
+                gap = unplaced or unplaced_hidden
+                lead = ('no datastore with a known used percent' if unknown_usage else 'no datastore') \
+                    + (' known to be in this cluster' if gap and 'cluster' in args else ' known to be in the caller\'s clusters' if gap else '')
+                r['limitations'].append(f'{lead} is at or above {_pct(floor)}% used'
+                                        + (f'; the fullest {"of those " if unknown_usage or gap else ""}is '
+                                           f'{top["name"] or top["id"]} at {_pct(top["usedPercent"])}% used' if top else ''))
+            # read errors count only for the datastores this answer is about (listed, or left out as unknown)
+            about = {x['id'] for x in rows} | unknown_ids
+            stores = [d for d in stores if d['id'] in about]
         if any(x['accessible'] is False for x in rows):
             r['limitations'].append('an inaccessible datastore reports the capacity and free space vCenter saw last')
+        if unplaced:
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'some datastores could not be placed in or out of the cluster asked'
+            r['limitations'].append(f'{len(unplaced)} datastore(s) are not listed because vCenter did not return which hosts '
+                                    'mount them, or which cluster one of their hosts is in, so whether they are in this cluster is '
+                                    'not known')
+        elif unplaced_hidden:
+            r['coverage']['source'] = 'partial'
+            r['coverage']['reason'] = 'some datastores could not be placed in or out of the caller\'s clusters'
+            r['limitations'].append('vCenter did not say where some datastores or hosts belong, so datastores of the caller\'s '
+                                    'clusters may be missing from this list')
         if view.restricted:
             r['limitations'].append('datastores mounted on a host of the caller\'s clusters are listed; hostCount counts those hosts only')
             if one:
@@ -530,7 +616,7 @@ class Tools:
         elif one:
             r['limitations'].append('vms lists the VMs (and templates) that have files on this datastore, as vCenter sees them now; '
                                     'vmsListed counts them and can differ from vmCount when vCenter did not return some VMs')
-        ids = {d['id'] for d in stores} | used_by | mounted_on
+        ids = {d['id'] for d in stores} | used_by | mounted_on | unplaced | {h for h in no_parent if h in view.hosts}
         if one:
             # a visible VM that did not return its datastores cannot be matched to this one: it may be missing from vms
             unmatched = {e['id'] for e in view.errors if e.get('kind') == 'vm' and e.get('property') == 'datastore'}
@@ -539,16 +625,51 @@ class Tools:
                 r['limitations'].append(f'{len(unmatched)} VM(s) did not return which datastores they use: vms and vmsListed can '
                                         'miss VMs on this datastore')
         r = self._with_errors(r, view, ids)
-        return self._page(ctx, 'datastore_usage', args, r, rows, limit, True)
+        return self._page(ctx, 'datastore_usage', args, r, rows, limit, not unknown_usage and not unplaced and not unplaced_hidden,
+                          population)
 
     # ---- history ---------------------------------------------------------------------------------------------------
 
-    def _history_window(self, ctx: ToolContext, tool: str, args: dict[str, Any]) -> tuple[ParsedWindow, dict[str, Any] | None]:
+    async def _kept_from(self, ctx: ToolContext, kind: str) -> str:
+        """rc.17: the words added to a window_too_long refusal: from when vCenter keeps this kind of record ('events' or
+        'tasks'), so a model asked for "since January" does not walk back month by month past what vCenter keeps.
+
+        Read the same way as the coverage of a history page (the oldest record vCenter keeps, one read) and under the
+        same rule: that record is read without the caller's scope and may be one a limited caller may not see, so a
+        limited caller is not given its time (nothing is read for it). A failed or late read leaves the refusal as it
+        was: a parameter error never becomes a source error. A refused login met here still ends the call as
+        source_auth_rejected (_guard)."""
+        if ctx.caller.scope_patterns(SCOPE) is not None:
+            return ''
+        deadline = time.monotonic() + ctx.remaining_ms() / 1000
+        margin = max(0.5, min(2.0, ctx.remaining_ms() / 10_000))
+        got: tuple[str | None, bool] | None = None
+        try:
+            with anyio.move_on_after(max(0.0, deadline - margin - time.monotonic())):
+                got = await anyio.to_thread.run_sync(lambda: self.source.oldest_kept(kind, deadline - margin),
+                                                     abandon_on_cancel=True)
+        except Exception:  # noqa: BLE001 - any failure keeps the refusal as it was
+            return ''
+        if got is None or not got[1]:
+            return ''
+        oldest = got[0]
+        if oldest is None:
+            return f'; vCenter keeps no {kind} at all'
+        # worded as on a history page ("keeps history only from"), so a reader that converts those times also converts this one
+        return f'; vCenter keeps history only from {oldest}; {kind} before that are not known'
+
+    async def _history_window(self, ctx: ToolContext, tool: str, args: dict[str, Any],
+                              kind: str) -> tuple[ParsedWindow, dict[str, Any] | None]:
         """The window of a history call. A later page uses the window of the first page, kept in its cursor, so a
         relative window ({"last": ...}) does not move between pages."""
         now = now_ms()
         if not args.get('cursor'):
-            return time_window(args['window'], self.cfg.events.maxWindowDays, now), None
+            try:
+                return time_window(args['window'], self.cfg.events.maxWindowDays, now), None
+            except ToolError as e:
+                if e.code != 'window_too_long':
+                    raise
+                raise ToolError(e.status, e.code, e.message + await self._kept_from(ctx, kind)) from None
         _, state = ctx.cursors.decode_state(args['cursor'], ctx.caller.name, tool, args, now)
         try:
             s, e, req_end, clipped = state['w']  # type: ignore[index]
@@ -790,7 +911,7 @@ class Tools:
     async def recent_vm_moves(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'EventManager'
         self._limit(args)
-        w, state = self._history_window(ctx, 'recent_vm_moves', args)
+        w, state = await self._history_window(ctx, 'recent_vm_moves', args, 'events')
         vm_id: str | None = None
         by_name: str | None = None
         view: View | None = None
@@ -970,7 +1091,7 @@ class Tools:
     async def recent_tasks(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'TaskManager'
         self._limit(args)
-        w, wstate = self._history_window(ctx, 'recent_tasks', args)
+        w, wstate = await self._history_window(ctx, 'recent_tasks', args, 'tasks')
         if 'vm' in args and 'host' in args:
             raise ToolError('invalid_param', 'invalid_target', 'give vm or host, not both')
         state = args.get('state')
@@ -1090,9 +1211,13 @@ class Tools:
                self.cluster_summary),
             mk('datastore_usage', 'Datastore capacity and usage',
                'Capacity, free space, used and provisioned percent of datastores, fullest first; optionally one datastore or '
-               'the datastores of one cluster. Give one datastore to also get the hosts that mount it and the VMs on it. Paged.',
-               _obj({'datastore': _str('datastore name', 200), 'cluster': _str('cluster name', 80), 'limit': limit,
-                     'cursor': cursor}, []), self.datastore_usage),
+               'the datastores of one cluster. Give one datastore to also get the hosts that mount it and the VMs on it. '
+               'To ask for datastores above a level, use minUsedPercent. Paged.',
+               # rc.17: minUsedPercent (0-100) lists only datastores at least that full
+               _obj({'datastore': _str('datastore name', 200), 'cluster': _str('cluster name', 80),
+                     'minUsedPercent': {'type': 'number', 'minimum': 0, 'maximum': 100,
+                                        'description': 'only datastores whose usedPercent is at least this (0-100)'},
+                     'limit': limit, 'cursor': cursor}, []), self.datastore_usage),
             mk('recent_vm_moves', 'VM moves and starts from vCenter events',
                'vCenter events that show where VMs went: migrations (manual, DRS, relocation), HA restarts, power-ons, '
                'registrations, creations, removals and renames, oldest first, for a window. Optionally one VM (also one '

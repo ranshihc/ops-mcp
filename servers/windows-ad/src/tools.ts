@@ -13,7 +13,7 @@ import {
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import { ACCOUNT_ATTRS, accountRow, agree, first, generalizedTime, latest, LIST_ATTRS, listRow, sourceText, type AccountRow, type Tri } from './ad.ts';
 import { NotAttempted, type AdClient, type AdEntry, type AdSession, type Deadline } from './client.ts';
-import type { AdConfig } from './config.ts';
+import { urlHost, type AdConfig } from './config.ts';
 import { dnKey } from './dn.ts';
 
 const SYSTEM = 'active-directory';
@@ -27,6 +27,17 @@ const LOCKED_ATTRS = ['sAMAccountName', 'userPrincipalName', 'displayName', 'use
 /** at most this many accounts with a lockout time are read from one controller, page by page (searchPaged): the read is complete
  *  only when the controller's last page (no cookie) arrived, whatever the controller's own page or size limit is */
 const LOCKED_READ = 2000;
+/** rc.17 domain_controllers: the domain controllers the directory registers, i.e. computer accounts with SERVER_TRUST_ACCOUNT
+ *  (userAccountControl bit 8192, tested with the bitwise AND matching rule). A read-only controller carries another flag and is not
+ *  in this list. A fixed filter (no caller value goes into it) and two attributes */
+const DC_FILTER = '(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))';
+const DC_ATTRS = ['dNSHostName', 'cn'] as const;
+/** rc.17: more registered controllers than this is not compared (a domain has a handful; the configuration allows 16) */
+const DC_READ = 50;
+/** rc.17 r2: the registered list is read only with at least this much time left (else today's sentence) */
+const DC_READ_MIN_MS = 500;
+/** rc.17: the sentence kept when the registered controllers could not be read or compared */
+const DC_UNDISCOVERED = 'only the configured controllers are listed; others of the domain are not discovered';
 /** characters a sign-in name never holds in Active Directory (and that would only widen a filter) */
 const ACCOUNT_BAD = /["/\\[\]:;|=,+*?<>]/;
 
@@ -95,12 +106,20 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
     return { bases: ous.map(([, o]) => o.dn), restricted: true };
   }
 
-  /** run `fn` on every controller of a domain; a controller that fails is an answer too (with a fixed code) */
-  async function askAll<T>(ctx: ToolContext, domain: string, fn: (s: AdSession, controller: string) => Promise<T>): Promise<Array<Answer<T>>> {
+  /** run `fn` on every controller of a domain; a controller that fails is an answer too (with a fixed code). `settled` gets
+   *  every controller whose answer is in (rc.17 r2: `fn` may add its own controller earlier, so a session can tell it is the
+   *  last one still at work) */
+  async function askAll<T>(ctx: ToolContext, domain: string, fn: (s: AdSession, controller: string) => Promise<T>, settled?: Set<string>): Promise<Array<Answer<T>>> {
     const names = Object.keys((cfg.domains[domain] as { controllers: Record<string, unknown> }).controllers);
     const { d, done } = collectDeadline(ctx);
     try {
       return await mapLimit(names, cfg.ldap.concurrency, async (controller): Promise<Answer<T>> => {
+        try { return await askOneOf(controller); } finally { settled?.add(controller); }
+      });
+    } finally { done(); }
+
+    async function askOneOf(controller: string): Promise<Answer<T>> {
+      {
         if (d.signal.aborted || d.remainingMs() < MIN_START_MS) return { controller, ok: false, code: NOT_ATTEMPTED, message: 'the time ran out before this controller was asked', attempted: false };
         try {
           const value = await client.withSession(domain, controller, d, (s) => fn(s, controller));
@@ -111,8 +130,8 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
           if (e instanceof ToolError) return { controller, ok: false, code: e.code, message: e.message, attempted: e.code !== 'source_auth_paused' };
           throw e;
         }
-      });
-    } finally { done(); }
+      }
+    }
   }
 
   /** run `fn` on the first controller that answers (the others are tried only when one fails) */
@@ -171,6 +190,43 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
     if (cfg.sourceText && r.facts.some((f) => (f as { sourceText?: unknown }).sourceText)) r.limitations.push(SOURCE_TEXT_NOTE);
     return r;
   };
+
+  /**
+   * rc.17: the registered domain controllers that are not configured, or null when that cannot be told. A configured controller is
+   * known by the host of its url (unless that is an IP address) and by the host name it reported itself (dnsHostName of its root
+   * entry, when it answered); a configured controller known by neither makes the comparison unsure, so null. A registered one is
+   * matched by its dNSHostName, case-insensitive; one without it by its cn against the first label of those names; one with
+   * neither makes the list unusable (null).
+   */
+  function notConfigured(entries: AdEntry[], domain: string, answers: Array<Answer<{ root: AdEntry | undefined }>>): { total: number; names: string[] } | null {
+    const norm = (h: string) => h.toLowerCase().replace(/\.$/, '');
+    const ip = (h: string) => h.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(h);
+    const known = new Set<string>();
+    const ctls = (cfg.domains[domain] as AdConfig['domains'][string]).controllers;
+    for (const [name, ctl] of Object.entries(ctls)) {
+      const ids: string[] = [];
+      const host = urlHost(ctl.url);
+      if (host && !ip(host)) ids.push(norm(host));
+      const a = answers.find((x) => x.controller === name);
+      const self = a?.ok && a.value.root ? first(a.value.root, 'dnsHostName') : null;
+      if (self) ids.push(norm(self));
+      if (!ids.length) return null;
+      for (const id of ids) known.add(id);
+    }
+    const labels = new Set([...known].map((h) => h.split('.')[0] as string));
+    // one entry per name (case-insensitive), shown as the directory writes it
+    const seen = new Map<string, { name: string; configured: boolean }>();
+    for (const e of entries) {
+      const dns = first(e, 'dNSHostName');
+      const cn = first(e, 'cn');
+      const key = dns ? norm(dns) : cn ? cn.toLowerCase() : null;
+      if (key === null) return null;
+      const configured = dns ? known.has(key) : labels.has(key);
+      seen.set(key, { name: (dns ?? cn) as string, configured: configured || !!seen.get(key)?.configured });
+    }
+    const names = [...seen.values()].filter((x) => !x.configured).map((x) => x.name).sort((x, y) => x.localeCompare(y));
+    return { total: seen.size, names };
+  }
 
   const tools: ToolDef[] = [
     {
@@ -480,32 +536,55 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
       name: 'domain_controllers',
       title: 'State of the configured domain controllers',
       description: 'For each configured domain controller: whether it answers and accepts the read-only account, its host name, its clock compared with this service, whether it holds the PDC emulator role, '
-        + 'and whether it reports itself synchronized. Lists only the controllers that are configured; controllers that exist but are not configured are not discovered.',
+        + 'and whether it reports itself synchronized. Lists only the controllers that are configured; when the directory registers others, the answer names them (they are not asked).',
       inputSchema: { domain: domainArg },
       async handler(args, ctx) {
         const domain = pickDomain(args.domain);
         const dom = cfg.domains[domain] as AdConfig['domains'][string];
-        const answers = await askAll(ctx, domain, async (s) => {
+        // rc.17: the controllers the directory registers, read once over a session that is already bound (no bind of its own:
+        // the account has a lockout policy). rc.17 r2 (Codex P1-03): the read never holds a controller's own reads back. It is
+        // made only by the session that finishes its own reads last, when every other controller's answer is in (none waits
+        // for a turn, none is still reading), with what time is left and a limit of its own; with too little time left, or when
+        // that last controller fails, the list stays unknown and today's sentence is kept.
+        let registered: AdEntry[] | null = null;
+        const total = Object.keys(dom.controllers).length;
+        const settled = new Set<string>();
+        const answers = await askAll(ctx, domain, async (s, controller) => {
           const t0 = Date.now();
           const root = (await s.search('', 'base', '(objectClass=*)', ['dnsHostName', 'dsServiceName', 'currentTime', 'isSynchronized', 'domainControllerFunctionality'], 1)).entries[0];
+          // rc.17 r2: this service's clock is read when the controller's time comes in, so nothing read later counts as skew
+          const at = Date.now();
           const dom1 = (await s.search(dom.baseDn, 'base', '(objectClass=*)', ['fSMORoleOwner'], 1)).entries[0];
-          return { root, owner: dom1 ? first(dom1, 'fSMORoleOwner') : null, ms: Date.now() - t0 };
-        });
-        const localNow = Date.now();
+          const ms = Date.now() - t0;
+          const left = ctx.remainingMs() - MARGIN_MS - 200;
+          settled.add(controller);
+          if (registered === null && settled.size === total && left >= DC_READ_MIN_MS) {
+            // any failure of this read (refused, not allowed, lost, cut, timed out) only means the list is unknown: the
+            // controller's own answer above stands and the tool answers as before
+            const read = s.search(dom.baseDn, 'sub', DC_FILTER, [...DC_ATTRS], DC_READ);
+            read.catch(() => undefined);
+            let timer: NodeJS.Timeout | undefined;
+            try {
+              const res = await Promise.race([read, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.min(left, cfg.ldap.requestTimeoutMs)); })]);
+              if (res && !res.more && res.entries.length > 0) registered = res.entries;
+            } catch { /* the list stays unknown */ } finally { clearTimeout(timer); }
+          }
+          return { root, owner: dom1 ? first(dom1, 'fSMORoleOwner') : null, ms, at };
+        }, settled);
         const ok = answers.filter((a): a is Extract<typeof a, { ok: true }> => a.ok);
         if (!ok.length) return allFailed(ctx, answers.flatMap((a) => (a.ok ? [] : [{ controller: a.controller, code: a.code }])));
         const targets = coverageOf(answers);
         const r = baseResult(init(ctx));
         r.facts = answers.map((a) => {
           if (!a.ok) return { kind: 'controller', controller: a.controller, reachable: false, error: a.code };
-          const { root, owner, ms } = a.value;
+          const { root, owner, ms, at } = a.value;
           const ds = root ? first(root, 'dsServiceName') : null;
           const t = root ? generalizedTime(first(root, 'currentTime')) : null;
           return {
             kind: 'controller', controller: a.controller, reachable: true, answeredInMs: ms,
             dnsHostName: root ? first(root, 'dnsHostName') : null,
             holdsPdcEmulator: (owner && ds ? (dnKey(owner) === dnKey(ds) ? 'yes' : 'no') : 'unknown') as Tri,
-            serverTime: t, clockSkewSeconds: t === null ? null : Math.round((Date.parse(t) - localNow) / 1000),
+            serverTime: t, clockSkewSeconds: t === null ? null : Math.round((Date.parse(t) - at) / 1000),
             isSynchronized: root ? first(root, 'isSynchronized') : null,
             functionalLevel: root ? first(root, 'domainControllerFunctionality') : null,
           };
@@ -513,8 +592,15 @@ export function adTools(cfg: AdConfig, client: AdClient): ToolDef[] {
         r.count = exactCount(ok.length, 'controller', 'configured controllers that answered');
         r.coverage = { source: missing(targets) > 0 ? 'partial' : 'full', reason: missing(targets) > 0 ? 'some configured controllers did not answer' : 'asked every configured controller', targets, truncated: { ...noTruncation(), byTime: timeCut(answers) } };
         r.time = { kind: 'snapshot', observedAt: new Date().toISOString() };
+        const unasked = registered === null ? null : notConfigured(registered, domain, answers);
+        // rc.17: all registered controllers are configured: nothing to say; some are not: name them; unknown: today's sentence
+        if (unasked === null) r.limitations.push(DC_UNDISCOVERED);
+        else if (unasked.names.length > 0) {
+          const shown = unasked.names.slice(0, 20);
+          const rest = unasked.names.length - shown.length;
+          r.limitations.push(`the directory lists ${unasked.total} domain controllers; ${unasked.total - unasked.names.length} of them are configured here; not configured, so not asked: ${shown.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`);
+        }
         r.limitations.push(
-          'only the configured controllers are listed; others of the domain are not discovered',
           'clockSkewSeconds compares the controller clock with this service (network delay is a few milliseconds to seconds); a large value is worth checking, but this service clock is not a reference',
         );
         if (missing(targets) > 0) r.limitations.push(`${missing(targets)} of ${targets.asked} controllers did not answer (see the controller rows)`);

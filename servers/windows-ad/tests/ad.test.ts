@@ -153,6 +153,7 @@ const norm = (f: FilterTree): unknown => {
     case 'sub': return ['sub', f[1].toLowerCase(), f[2], f[3], f[4]];
     case 'pres': return ['pres', f[1].toLowerCase()];
     case 'ge': return ['ge', f[1].toLowerCase(), f[2]];
+    case 'ext': return ['ext', f[1], f[2].toLowerCase(), f[3]];
   }
 };
 const CLASS = [['eq', 'objectcategory', 'person'], ['eq', 'objectclass', 'user']];
@@ -542,6 +543,165 @@ test('domain_controllers: reachability, host name, PDC emulator, clock differenc
     assert.equal(r.coverage.targets?.failed, 1);
     assert.deepEqual(r.facts.find((x) => (x as { controller: string }).controller === 'dc02'), { kind: 'controller', controller: 'dc02', reachable: false, error: 'source_unreachable' });
   } finally { await d.close(); }
+});
+
+// rc.17 domain_controllers: the controllers the directory registers (SERVER_TRUST_ACCOUNT) compared with the configured ones
+const DC_OU = `OU=Domain Controllers,${BASE}`;
+const computer = (cn: string, uac: string, dns: string | null = `${cn.toLowerCase()}.corp.example.local`): FakeEntry => ({
+  dn: `CN=${cn},${DC_OU}`,
+  attrs: { objectClass: ['top', 'person', 'organizationalPerson', 'user', 'computer'], objectCategory: ['computer'], cn: [cn], userAccountControl: [uac], ...(dns ? { dNSHostName: [dns] } : {}) },
+});
+/** dc01 and dc02 registered (532480 = SERVER_TRUST_ACCOUNT + TRUSTED_FOR_DELEGATION), a workstation (4096) and a read-only controller
+ *  (WORKSTATION_TRUST_ACCOUNT + PARTIAL_SECRETS_ACCOUNT), which are not domain controllers in the sense of the filter */
+const registeredDcs = (extra: FakeEntry[] = []) => (_dc: string, entries: FakeEntry[]) => {
+  entries.push(computer('DC01', '532480'), computer('DC02', '532480'), computer('WS-01', '4096'), computer('RODC01', '83890176'), ...extra);
+};
+const isDcSearch = (o: { op: string; filter?: FilterTree }) => o.op === 'search' && JSON.stringify(o.filter ?? '').includes('1.2.840.113556.1.4.803');
+const OLD_DC_SENTENCE = 'only the configured controllers are listed; others of the domain are not discovered';
+/** the answer without the values that change from run to run (times) */
+const stable = (r: ToolResult) => ({
+  status: r.status, count: r.count, coverage: r.coverage,
+  facts: r.facts.map((f) => { const { answeredInMs, serverTime, clockSkewSeconds, ...rest } = f as Record<string, unknown>; void answeredInMs; void serverTime; void clockSkewSeconds; return rest; }),
+});
+
+test('rc.17 domain_controllers: every registered controller is configured: no limitation sentence about others; one search, no extra bind', async () => {
+  const e = await setup({ tweak: registeredDcs() });
+  try {
+    const r = await e.call('domain_controllers', {});
+    assert.equal(r.status, 'ok');
+    assert.equal(r.count.value, 2);
+    assert.ok(!r.limitations.includes(OLD_DC_SENTENCE), r.limitations.join(' | '));
+    assert.ok(!r.limitations.some((l) => l.startsWith('the directory lists')), r.limitations.join(' | '));
+    const dcSearches = e.ops().filter(isDcSearch);
+    assert.ok(dcSearches.length >= 1 && dcSearches.length <= 2, String(dcSearches.length));
+    for (const o of dcSearches) {
+      assert.deepEqual(norm(o.filter!), ['and', [['eq', 'objectcategory', 'computer'], ['ext', '1.2.840.113556.1.4.803', 'useraccountcontrol', '8192']]]);
+      assert.deepEqual(o.attrs, ['dNSHostName', 'cn']);
+      assert.equal(o.base, BASE);
+      assert.equal(o.sizeLimit, 51);
+    }
+    assert.equal(e.fakes.dc01!.binds + e.fakes.dc02!.binds, 2, 'one bind per controller, as before');
+  } finally { await e.close(); }
+  // one controller at a time: the second session does not read the list again
+  const one = await setup({ tweak: registeredDcs(), ldap: { concurrency: 1 } });
+  try {
+    await one.call('domain_controllers', {});
+    assert.equal(one.ops().filter(isDcSearch).length, 1);
+  } finally { await one.close(); }
+});
+
+test('rc.17 domain_controllers: a registered controller that is not configured is named; the other fields do not change', async () => {
+  const base = await setup({ tweak: registeredDcs() });
+  const e = await setup({ tweak: registeredDcs([computer('DC03', '532480', 'DC03.corp.example.local'), computer('DC04', '8192', null)]) });
+  try {
+    const before = await base.call('domain_controllers', {});
+    const r = await e.call('domain_controllers', {});
+    assert.ok(!r.limitations.includes(OLD_DC_SENTENCE));
+    assert.ok(r.limitations.includes('the directory lists 4 domain controllers; 2 of them are configured here; not configured, so not asked: DC03.corp.example.local, DC04'), r.limitations.join(' | '));
+    assert.deepEqual(stable(r), stable(before));
+  } finally { await base.close(); await e.close(); }
+  // a configured controller known only by an IP address that did not answer: whether it is one of the registered is unsure
+  const down = await setup({ down: ['dc02'], tweak: registeredDcs([computer('DC03', '532480')]) });
+  try {
+    const r = await down.call('domain_controllers', {});
+    assert.equal(r.status, 'partial');
+    assert.ok(r.limitations.includes(OLD_DC_SENTENCE), r.limitations.join(' | '));
+  } finally { await down.close(); }
+});
+
+test('rc.17 domain_controllers: the registered list refused, not allowed or empty keeps today\'s sentence and today\'s answer', async () => {
+  const base = await setup();
+  try {
+    const before = await base.call('domain_controllers', {});
+    assert.ok(before.limitations.includes(OLD_DC_SENTENCE), 'no registered controller in the directory: the old sentence');
+    for (const code of [1, 50, 53]) {
+      const e = await setup({ tweak: registeredDcs([computer('DC03', '532480')]), fake: () => ({ refuseSearch: (o) => (isDcSearch(o) ? code : null) }) });
+      try {
+        const r = await e.call('domain_controllers', {});
+        assert.deepEqual(stable(r), stable(before), `result code ${code}`);
+        assert.deepEqual(r.limitations, before.limitations, `result code ${code}`);
+        assert.ok(e.ops().some(isDcSearch));
+      } finally { await e.close(); }
+    }
+    // the connection lost on the list read (after the controller's own two searches): the controller's answer stands
+    const lost = await setup({ tweak: registeredDcs([computer('DC03', '532480')]), fake: () => ({ refuseSearch: (o) => (isDcSearch(o) ? -1 : null) }) });
+    try {
+      const r = await lost.call('domain_controllers', {});
+      assert.equal(r.status, 'ok');
+      assert.equal(r.count.value, 2);
+      assert.ok(r.limitations.includes(OLD_DC_SENTENCE), r.limitations.join(' | '));
+    } finally { await lost.close(); }
+    // more registered controllers than are read (the search stops at its size limit): a cut list is not compared
+    const many = Array.from({ length: 50 }, (_, i) => computer(`DCX${String(i).padStart(2, '0')}`, '532480'));
+    const cut = await setup({ tweak: registeredDcs(many) });
+    try {
+      const r = await cut.call('domain_controllers', {});
+      assert.deepEqual(stable(r), stable(before));
+      assert.deepEqual(r.limitations, before.limitations, r.limitations.join(' | '));
+    } finally { await cut.close(); }
+  } finally { await base.close(); }
+});
+
+// rc.17 r2 (Codex P1-03): the registered-controller read never holds back a configured controller's own reads or its clock
+const skew = (r: ToolResult, dc: string) => (r.facts.find((f) => (f as Record<string, unknown>).controller === dc) as Record<string, unknown>).clockSkewSeconds as number;
+
+test('rc.17 r2 domain_controllers: a slow controller and one at a time: both are asked, as without the list read', async () => {
+  for (const delay of [405, 435]) {
+    const over = { ldap: { concurrency: 1, requestTimeoutMs: 3000 }, cfg: { toolTimeoutMs: 1800 }, fake: (dc: string) => (dc === 'dc01' ? { delayMs: delay } : {}) };
+    const base = await setup(over);
+    const e = await setup({ ...over, tweak: registeredDcs([computer('DC03', '532480')]) });
+    try {
+      const before = await base.call('domain_controllers', {});
+      const r = await e.call('domain_controllers', {});
+      assert.deepEqual([before.status, before.count.value], ['ok', 2], String(delay));
+      assert.deepEqual(stable(r), stable(before), String(delay));
+      // too little time was left after the last controller's own reads: the list is not read, today's sentence
+      assert.equal(e.ops().filter(isDcSearch).length, 0);
+      assert.deepEqual(r.limitations, before.limitations);
+    } finally { await base.close(); await e.close(); }
+  }
+  // with time left, the last controller (dc02, fast) reads the list once its own reads are done
+  const over = { ldap: { concurrency: 1, requestTimeoutMs: 3000 }, cfg: { toolTimeoutMs: 3000 }, fake: (dc: string) => (dc === 'dc01' ? { delayMs: 435 } : {}) };
+  const base = await setup(over);
+  const e = await setup({ ...over, tweak: registeredDcs([computer('DC03', '532480')]) });
+  try {
+    const before = await base.call('domain_controllers', {});
+    const r = await e.call('domain_controllers', {});
+    assert.deepEqual(stable(r), stable(before));
+    assert.equal(e.fakes.dc01!.ops.filter(isDcSearch).length, 0);
+    assert.equal(e.fakes.dc02!.ops.filter(isDcSearch).length, 1);
+    assert.ok(r.limitations.some((l) => l.startsWith('the directory lists 3 domain controllers')), r.limitations.join(' | '));
+  } finally { await base.close(); await e.close(); }
+});
+
+test('rc.17 r2 domain_controllers: only the list read is slow: every controller answers, the clock is not shifted, today\'s sentence', async () => {
+  const listSlow = () => ({ searchDelayMs: (o: Parameters<typeof isDcSearch>[0]) => (isDcSearch(o) ? 4500 : 0) });
+  const over = { ldap: { concurrency: 1, requestTimeoutMs: 5000 }, cfg: { toolTimeoutMs: 3000 } };
+  const base = await setup(over);
+  const e = await setup({ ...over, tweak: registeredDcs([computer('DC03', '532480')]), fake: listSlow });
+  try {
+    const before = await base.call('domain_controllers', {});
+    const t0 = Date.now();
+    const r = await e.call('domain_controllers', {});
+    assert.ok(Date.now() - t0 < 3000, 'within the tool time');
+    assert.deepEqual(stable(r), stable(before));
+    assert.deepEqual(r.limitations, before.limitations, 'the list read ran out of time: today\'s sentence');
+    assert.ok(Math.abs(skew(r, 'dc01')) <= 1, String(skew(r, 'dc01')));
+    assert.ok(Math.abs(skew(r, 'dc02') - 90) <= 1, String(skew(r, 'dc02')));
+    assert.equal(e.ops().filter(isDcSearch).length, 1, 'read once, by the last controller');
+  } finally { await base.close(); await e.close(); }
+  // five controllers, four at a time: the fifth is asked too, and the list is read once
+  const dcs = ['dc01', 'dc02', 'dc03', 'dc04', 'dc05'];
+  const over5 = { dcs, ldap: { concurrency: 4, requestTimeoutMs: 5000 }, cfg: { toolTimeoutMs: 3000 } };
+  const base5 = await setup(over5);
+  const e5 = await setup({ ...over5, tweak: registeredDcs(), fake: listSlow });
+  try {
+    const before = await base5.call('domain_controllers', {});
+    const r = await e5.call('domain_controllers', {});
+    assert.deepEqual([before.status, before.count.value], ['ok', 5]);
+    assert.deepEqual(stable(r), stable(before));
+    assert.equal(e5.ops().filter(isDcSearch).length, 1);
+  } finally { await base5.close(); await e5.close(); }
 });
 
 test('several domains: the domain must be named; an unknown one is refused', async () => {

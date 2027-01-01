@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import pg from 'pg';
 import { pgDb, type Db } from '../src/db.ts';
 import { inventoryTools } from '../src/tools.ts';
+import { inventoryConfigSchema } from '../src/config.ts';
 import { toCaller } from '../../../shared/src/authz.ts';
 import { makeRuntime, runTool, type ToolDef } from '../../../shared/src/server.ts';
 import type { ToolResult } from '../../../shared/src/result.ts';
@@ -235,6 +236,77 @@ test('inventory-sql against PostgreSQL', { skip }, async (t) => {
     const hostGap = await call(ro, 'host_vm_history', { host: 'esx-03.example.local', window: win('2026-01-01', '2026-01-20') });
     assert.equal(hostGap.status, 'partial'); assert.equal(hostGap.count.value, 2);
     assert.match(hostGap.coverage.reason!, /no VM recorded on this host from 2026-01-02T00:00:00.000Z to 2026-01-19/);
+  });
+
+  await t.test('rc.17: empty / not_empty filters, similar names when resolve finds nothing, where a view is filled from', async () => {
+    // a third view (inv.box) with empty values of every type and close names; note is a hidden name field
+    const bc = inventoryConfigSchema.parse({ ...cfgRo, views: { ...cfgRo.views, boxes: {
+      object: 'v_boxes', label: 'Storage boxes', key: 'box_id',
+      fields: { box_id: 'string', box_name: 'string', addr: 'ip', serial: 'string', slots: 'number', seen_at: 'date', note: 'string' },
+      hiddenFields: ['note'], nameFields: ['box_name', 'note'], ipFields: ['addr'],
+    } } });
+    const bx = Object.fromEntries(inventoryTools(bc, spy(pgDb(bc))).map((x) => [x.name, x]));
+    const count = async (view: string, filters: unknown[], group_by?: string[]) => call(bx, 'count_assets', { view, filters, ...(group_by ? { group_by } : {}) });
+    // each type: NULL is empty; for text '' is empty too
+    for (const [field, empty] of [['serial', 2], ['addr', 2], ['slots', 2], ['seen_at', 2], ['box_name', 0]] as const) {
+      const e = await count('boxes', [{ field, op: 'empty' }]);
+      const n = await count('boxes', [{ field, op: 'not_empty' }]);
+      assert.deepEqual([e.status, n.status], ['ok', 'ok'], field);
+      assert.deepEqual([e.count.value, n.count.value], [empty, 4 - empty], field);
+    }
+    // a hidden field filters by emptiness too: note is NULL for b-2 and '' for b-3
+    assert.equal((await count('boxes', [{ field: 'note', op: 'empty' }])).count.value, 2);
+    // with group_by: the rows without an address, by serial ('' and NULL are two groups)
+    const g = await count('boxes', [{ field: 'addr', op: 'empty' }], ['serial']);
+    assert.equal(g.count.value, 2);
+    assert.deepEqual(g.facts.map((x) => JSON.stringify(x)).sort(), [{ group: { serial: '' }, count: 1 }, { group: { serial: null }, count: 1 }].map((x) => JSON.stringify(x)).sort());
+    // combined with another filter, and in list
+    assert.equal((await count('boxes', [{ field: 'addr', op: 'empty' }, { field: 'slots', op: 'not_empty' }])).count.value, 1);
+    const l = await call(bx, 'list_assets', { view: 'boxes', filters: [{ field: 'serial', op: 'empty' }], fields: ['box_id'], order_by: { field: 'box_id', direction: 'asc' } });
+    assert.deepEqual(l.facts, [{ box_id: 'b-2' }, { box_id: 'b-3' }]);
+    // the VMs without an IP (60 bulk VMs), with group_by, through the synced view
+    const noIp = await count('vms', [{ field: 'ip', op: 'empty' }], ['cluster']);
+    assert.equal(noIp.count.value, 60); assert.deepEqual(noIp.facts, [{ group: { cluster: 'cl-c' }, count: 60 }]);
+    assert.equal((await count('vms', [{ field: 'ip', op: 'not_empty' }])).count.value, 6);
+    // a refused empty-looking value says how to ask for rows without an address
+    const bad = await count('vms', [{ field: 'ip', op: 'eq', value: 'null' }]);
+    assert.deepEqual([bad.status, bad.reason?.code], ['invalid_param', 'invalid_filter']);
+    assert.match(bad.reason!.message, /ip fields take eq or in with an IPv4 address; rows with no address are found with op "empty"/);
+    // where a view is filled from
+    assert.match(noIp.coverage.reason!, /; this view is filled by automatic sync; the sync scopes in this reason are the ones that fill it$/);
+    assert.match(g.coverage.reason!, /; no sync status is configured for this view, so this reason gives no sync time$/);
+
+    const resolve = (name_or_ip: string) => call(bx, 'resolve_asset', { name_or_ip });
+    const SEARCHED = '(searched: Virtual machines, Hosts, Storage boxes); this says nothing about whether it exists';
+    // one character short of a name: the close names, closest first
+    const typo = await resolve('SRV-AB-00');
+    assert.deepEqual([typo.status, typo.reason?.code], ['not_found', 'not_in_inventory']);
+    assert.deepEqual(typo.facts.map((x) => x.similarName), ['srv-ab-001', 'srv-ab-002', 'srv-ab-1']);
+    assert.deepEqual(typo.facts[0], { similarName: 'srv-ab-001', views: ['boxes'], labels: ['Storage boxes'] });
+    assert.equal(typo.reason!.message, `"SRV-AB-00" is not in the granted inventory views ${SEARCHED}. No exact match; similar names: srv-ab-001, srv-ab-002, srv-ab-1 (ask which one is meant)`);
+    // one character wrong
+    assert.deepEqual((await resolve('srv-ab-0o1')).facts.map((x) => x.similarName), ['srv-ab-001', 'srv-ab-002']);
+    // a name with something added: the name inside it
+    assert.deepEqual((await resolve('storage-01-old')).facts.map((x) => x.similarName), ['storage-01']);
+    // a shortened name
+    assert.deepEqual((await resolve('storag')).facts.map((x) => x.similarName), ['storage-01']);
+    // "dup" and "DUP" are one entry
+    const dup = await resolve('dupx');
+    assert.equal(dup.facts.length, 1); assert.equal(String(dup.facts[0]!.similarName).toLowerCase(), 'dup'); assert.deepEqual(dup.facts[0]!.views, ['vms']);
+    // nothing close
+    const none = await resolve('zzz-nothing-9');
+    assert.deepEqual(none.facts, []);
+    assert.equal(none.reason!.message, `"zzz-nothing-9" is not in the granted inventory views ${SEARCHED}. No similar name either`);
+    // a hidden name field is never suggested (its exact value still resolves)
+    assert.equal((await resolve('secret-box-nam')).reason!.message, `"secret-box-nam" is not in the granted inventory views ${SEARCHED}. No similar name either`);
+    assert.equal((await resolve('secret-box-name')).status, 'ok');
+    // an IP that is not there: no similar-name statement
+    const before = statements.length;
+    const ip = await resolve('192.0.2.250');
+    assert.equal(ip.status, 'not_found'); assert.deepEqual(ip.facts, []);
+    assert.equal(ip.reason!.message, `"192.0.2.250" is not in the granted inventory views ${SEARCHED}`);
+    assert.equal(statements.length - before, 1);
+    assert.ok(statements.every((s) => /^\s*(WITH|SELECT)\b/i.test(s)));
   });
 
   await t.test('every statement ran read only; an over-privileged account still writes nothing', async () => {

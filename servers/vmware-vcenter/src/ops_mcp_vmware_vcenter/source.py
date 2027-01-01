@@ -78,6 +78,10 @@ class Source(Protocol):
     def tasks(self, begin_ms: int, end_ms: int, entity: tuple[str, str] | None, limit: int,
               deadline: float, with_oldest: bool = True, after: HistoryKey | None = None) -> HistoryRead: ...
 
+    # rc.17: only the oldest record vCenter keeps of one kind ('events' or 'tasks'), as HistoryRead.oldest /
+    # oldest_read: (creation time or None when it keeps none, False when it could not be looked up in time)
+    def oldest_kept(self, kind: str, deadline: float) -> tuple[str | None, bool]: ...
+
     def last_success_at(self) -> str | None: ...
 
     # when the source refused the account; from then on it sends nothing (None while it has not)

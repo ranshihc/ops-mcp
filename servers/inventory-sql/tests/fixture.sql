@@ -66,13 +66,23 @@ INSERT INTO inv.vm_host_history
 SELECT 'vm-101', 'many', '192.0.2.89', 'h-5', 'esx-05.example.local', t, t + interval '2 hours'
 FROM generate_series(timestamptz '2026-01-01T00:00:00Z', timestamptz '2026-01-01T00:00:00Z' + interval '6 hours' * 209, interval '6 hours') t;
 
+-- rc.17: a view with empty values of every type (NULL, and '' in text) and names close to each other; used only by the
+-- rc.17 cases of pg.test.ts (the shared fixture config does not include it). note is a hidden name field
+CREATE TABLE inv.box (box_id text PRIMARY KEY, box_name text, addr inet, serial text, slots integer, seen_at timestamptz, note text);
+INSERT INTO inv.box VALUES
+ ('b-1', 'srv-ab-001', '192.0.2.201', 'SN1', 2,    now(), 'x'),
+ ('b-2', 'srv-ab-002', NULL,          '',    4,    NULL,  NULL),
+ ('b-3', 'srv-ab-1',   NULL,          NULL,  NULL, now(), ''),
+ ('b-4', 'storage-01', '192.0.2.204', 'SN4', NULL, NULL,  'secret-box-name');
+
 CREATE VIEW inv.v_vms AS SELECT * FROM inv.vm;
 CREATE VIEW inv.v_hosts AS SELECT * FROM inv.host;
+CREATE VIEW inv.v_boxes AS SELECT * FROM inv.box;
 
 -- the read-only role a deployer should create
 CREATE ROLE ops_ro LOGIN PASSWORD 'test-only-ro';
 GRANT USAGE ON SCHEMA inv TO ops_ro;
-GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.host_bmc, inv.sync_status, inv.vm_host_history TO ops_ro;
+GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.v_boxes, inv.host_bmc, inv.sync_status, inv.vm_host_history TO ops_ro;
 -- an over-privileged role: may write everything; the server must still never write
 CREATE ROLE ops_over LOGIN PASSWORD 'test-only-over';
 GRANT USAGE, CREATE ON SCHEMA inv TO ops_over;

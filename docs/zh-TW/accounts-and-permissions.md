@@ -52,7 +52,7 @@ GRANT SELECT ON inv.v_vms, inv.v_hosts, inv.sync_status, inv.host_bmc, inv.vm_ho
 |---|---|---|---|
 | `metric_stats` | 對一個目標做一次指標公式的範圍查詢；查無序列時，再做一次 layer 存在公式的即時查詢 | `query_range`、`query` | 目標名稱 |
 | `metric_rank` | 即時查詢：母體數、存在數、前後 N 名（或門檻的筆數與清單）、列出目標的資料點數 | `query` | 以 label matcher 加進每個查詢 |
-| `target_list` | 對 layer 存在公式做一次即時查詢，依目標 label 分組 | `query` | 以 label matcher 加進查詢 |
+| `target_list` | 對 layer 存在公式做一次即時查詢，依目標 label 分組（不給 layer：每個 layer 各查一次） | `query` | 以 label matcher 加進查詢 |
 
 <a id="vmware-vcenter"></a>
 ## vmware-vcenter

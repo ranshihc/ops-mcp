@@ -355,6 +355,13 @@ class VimSource:
             except Exception:  # noqa: BLE001
                 pass
 
+    def oldest_kept(self, kind: str, deadline: float) -> tuple[str | None, bool]:
+        """rc.17: the oldest record of one kind alone (a window refused as too long names it), through the same session
+        rules as every other read."""
+        if kind not in ('events', 'tasks'):
+            raise ValueError(kind)
+        return self._run(lambda: self._oldest(kind, deadline), deadline)
+
     def events(self, types: tuple[str, ...], begin_ms: int, end_ms: int, vm_id: str | None, limit: int,
                deadline: float, with_oldest: bool = True, after: HistoryKey | None = None) -> HistoryRead:
         def op() -> HistoryRead:

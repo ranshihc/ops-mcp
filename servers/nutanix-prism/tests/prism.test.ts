@@ -30,7 +30,7 @@ const HOUR = { start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z' };
 
 interface Env { a: FakePrism; b: FakePrism; cfg: PrismConfig; common: CommonConfig; call: (name: string, args: Record<string, unknown>, who?: number) => Promise<ToolResult>; close(): Promise<void> }
 
-async function setup(over: { prism?: Partial<PrismConfig['prism']>; cfg?: Partial<PrismConfig>; common?: Partial<CommonConfig>; many?: number } = {}): Promise<Env> {
+async function setup(over: { prism?: Partial<PrismConfig['prism']>; cfg?: Partial<PrismConfig>; common?: Partial<CommonConfig>; many?: number; now?: () => number } = {}): Promise<Env> {
   const a = await startFakePrism(syntheticCluster(1, 'prod-a'));
   const b = await startFakePrism(syntheticCluster(2, 'prod-b'));
   const dir = tempDir();
@@ -57,7 +57,7 @@ async function setup(over: { prism?: Partial<PrismConfig['prism']>; cfg?: Partia
     ...(over.cfg ?? {}),
   });
   const rt = makeRuntime(common);
-  const tools = Object.fromEntries(prismTools(cfg, prismClient(cfg)).map((t) => [t.name, t])) as Record<string, ToolDef>;
+  const tools = Object.fromEntries(prismTools(cfg, prismClient(cfg), over.now ? { now: over.now } : {}).map((t) => [t.name, t])) as Record<string, ToolDef>;
   const call = async (name: string, args: Record<string, unknown>, who = 0): Promise<ToolResult> => {
     const r = await runTool(tools[name]!, args, toCaller(common.callers[who]!), common, rt);
     assertSchema(r);
@@ -1623,4 +1623,271 @@ test('unverifiedTlsHosts: a self-signed certificate is accepted only for the hos
     await assert.rejects(open.call('prod-a', 'GET', '/cluster', null, null, d), (e: { code?: string }) => e.code === 'source_auth_rejected');
     assert.equal(a.requests.length, before, 'no request after the refusal');
   } finally { await a.close(); await b.close(); }
+});
+
+// ---- rc.17: from when Prism still holds alerts ----------------------------------------------------------------------
+
+const DAY = 86_400_000;
+const HELD_UNKNOWN = 'every alert list was read completely, but Prism does not say how long it keeps alerts: the count is exact for the alerts it still holds, and alerts it already dropped are not known';
+/** the requests that look for the oldest held alert: the alert list without a time range */
+const heldReqs = (fp: FakePrism) => fp.requests.filter((q) => q.path === '/alerts' && q.query.start_time_in_usecs === undefined);
+/** an old alert of the cluster of `fp`, created `days` before T0 (outside the one-hour window, so the counts do not change) */
+const oldAlert = (fp: FakePrism, days: number, i = 0): Row => ({ ...fp.alerts[0]!, id: `old-${days}-${i}`, created_time_stamp_in_usecs: US(T0 - days * DAY - i * 60_000) });
+// the full reason names no time; the time of a window that starts too early is said as other services say the oldest record a
+// source holds, so d-1 converts it (its sentence list already has these words)
+const FULL_ONE = 'every alert list was read completely; Prism still holds alerts older than the window start, so none in the window were dropped by age';
+const FULL_EACH = 'every alert list was read completely; every cluster still holds alerts older than the window start, so none in the window were dropped by age';
+const beforeReason = (...items: Array<[string, string]>) => `every alert list was read completely, so the count is exact for the alerts Prism still holds; ${items.map(([c, t]) => `for cluster ${c} the window starts before the oldest record the source holds (${t}); the part before it has no data`).join('; ')}; Prism may have dropped older alerts there, or there were none`;
+/** a window from `ms` to the end of HOUR */
+const fromMs = (ms: number) => ({ start: new Date(ms).toISOString(), end: HOUR.end });
+
+test('rc.17 alerts: a window inside what Prism still holds is full; one request without a time range, page 1 of 100', async () => {
+  const e = await setup();
+  try {
+    e.a.alerts.push(oldAlert(e.a, 10));
+    const r = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.equal(r.status, 'ok');
+    assert.deepEqual([r.count.value, r.count.precision], [3, 'exact']);
+    assert.equal(r.coverage.source, 'full');
+    assert.equal(r.coverage.reason, FULL_ONE);
+    assert.deepEqual(heldReqs(e.a).map((q) => q.query), [{ page: '1', count: '100' }]);
+    assert.equal(heldReqs(e.b).length, 0, 'a cluster not asked is not read');
+    // the same answer as before apart from the coverage
+    assert.ok(r.limitations.every((l) => !/how long/.test(l)));
+  } finally { await e.close(); }
+});
+
+test('rc.17 alerts: a window that starts before the oldest held alert stays unknown and says from when Prism holds alerts', async () => {
+  const e = await setup();
+  try {
+    // the oldest alert of the synthetic cluster is 10 minutes after the window start
+    const r = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.equal(r.status, 'ok');
+    assert.deepEqual([r.count.value, r.count.precision, r.coverage.source], [3, 'exact', 'unknown']);
+    assert.equal(r.coverage.reason, beforeReason(['prod-a', '2026-01-01T00:10:00.000Z']));
+  } finally { await e.close(); }
+});
+
+test('rc.17 alerts: no alert held (total 0), a failed read (500) or a list without a total keeps today\'s reason; the tool still answers', async () => {
+  const e = await setup();
+  try {
+    e.a.alerts = [];
+    const none = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.deepEqual([none.status, none.count.value, none.count.precision, none.coverage.source, none.coverage.reason], ['ok', 0, 'exact', 'unknown', HELD_UNKNOWN]);
+    e.a.alerts = syntheticCluster(1, 'prod-a').alerts;
+    e.a.alerts.push(oldAlert(e.a, 10));
+    e.a.fail = (p, q) => (p === '/alerts' && q.start_time_in_usecs === undefined ? 500 : undefined);
+    const failed = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.deepEqual([failed.status, failed.count.value, failed.count.precision, failed.coverage.source, failed.coverage.reason], ['ok', 3, 'exact', 'unknown', HELD_UNKNOWN]);
+    assert.ok(!JSON.stringify(failed).includes('synthetic failure'));
+    // a failure is not kept: the next call asks again, and now it is known
+    e.a.fail = () => undefined;
+    const before = heldReqs(e.a).length;
+    assert.equal((await e.call('alerts', { cluster: 'prod-a', window: HOUR })).coverage.source, 'full');
+    assert.equal(heldReqs(e.a).length, before + 1);
+  } finally { await e.close(); }
+  const t = await setup();
+  try {
+    t.a.edit = (p, q, b) => (p === '/alerts' && q.start_time_in_usecs === undefined ? { entities: b.entities } : b);
+    const noTotal = await t.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.deepEqual([noTotal.coverage.source, noTotal.coverage.reason], ['unknown', HELD_UNKNOWN]);
+  } finally { await t.close(); }
+});
+
+test('rc.17 alerts: more than 100 alerts held: the last page is read for the oldest; an order that does not check out is unknown', async () => {
+  const e = await setup();
+  try {
+    // 4 recent + 250 old (the oldest 20 days and 249 minutes before T0): page 1 and page 3 (54 rows)
+    for (let i = 0; i < 250; i++) e.a.alerts.push(oldAlert(e.a, 20, i));
+    const r = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.equal(r.coverage.source, 'full');
+    assert.equal(r.coverage.reason, FULL_ONE);
+    assert.deepEqual(heldReqs(e.a).map((q) => [q.query.page, q.query.count]), [['1', '100'], ['3', '100']]);
+    // the oldest found is the earliest row of the last page: a window from it is full, a minute earlier is not
+    const oldest = T0 - 20 * DAY - 249 * 60_000;
+    assert.equal((await e.call('alerts', { cluster: 'prod-a', window: fromMs(oldest) })).coverage.source, 'full');
+    assert.equal(heldReqs(e.a).length, 4, 'a full answer is never given from what was kept: both pages are read again');
+    assert.equal((await e.call('alerts', { cluster: 'prod-a', window: fromMs(oldest - 60_000) })).coverage.reason, beforeReason(['prod-a', new Date(oldest).toISOString()]));
+    assert.equal(heldReqs(e.a).length, 4, 'a window that starts before what was kept is unknown either way: no request');
+  } finally { await e.close(); }
+  const orders: Array<[string, (q: Record<string, string>, b: { entities: Row[]; metadata: Row }) => unknown, number]> = [
+    // page 1 not newest first: the last page cannot be trusted to hold the oldest, so it is not even asked
+    ['page 1 oldest first', (q, b) => (q.page === '1' ? { ...b, entities: [...b.entities].reverse() } : b), 1],
+    ['last page mixed', (q, b) => (q.page === '3' ? { ...b, entities: [b.entities[1], b.entities[0], ...b.entities.slice(2)] } : b), 2],
+    ['last page newer than page 1', (q, b) => (q.page === '3' ? { ...b, entities: b.entities.map((x) => ({ ...x, created_time_stamp_in_usecs: US(T0 + 50 * 60_000) })) } : b), 2],
+    ['total changed between the pages', (q, b) => (q.page === '3' ? { ...b, metadata: { ...b.metadata, grand_total_entities: 255 } } : b), 2],
+    ['last page short', (q, b) => (q.page === '3' ? { ...b, entities: b.entities.slice(1) } : b), 2],
+  ];
+  for (const [name, edit, asked] of orders) {
+    const m = await setup();
+    try {
+      for (let i = 0; i < 250; i++) m.a.alerts.push(oldAlert(m.a, 20, i));
+      m.a.edit = (p, q, b) => (p === '/alerts' && q.start_time_in_usecs === undefined ? edit(q, b) : b);
+      const r = await m.call('alerts', { cluster: 'prod-a', window: HOUR });
+      assert.deepEqual([r.status, r.count.precision, r.coverage.source, r.coverage.reason], ['ok', 'exact', 'unknown', HELD_UNKNOWN], name);
+      assert.equal(heldReqs(m.a).length, asked, name);
+    } finally { await m.close(); }
+  }
+  // all held alerts on page 1: their order does not matter, the earliest is the oldest
+  const one = await setup();
+  try {
+    one.a.alerts.push(oldAlert(one.a, 10));
+    one.a.edit = (p, q, b) => (p === '/alerts' && q.start_time_in_usecs === undefined ? { ...b, entities: [...b.entities].reverse() } : b);
+    assert.equal((await one.call('alerts', { cluster: 'prod-a', window: HOUR })).coverage.reason, FULL_ONE);
+  } finally { await one.close(); }
+});
+
+for (const status of [401, 403]) {
+  test(`rc.17 alerts: a refusal (HTTP ${status}) on the oldest-alert read refuses the call as any refusal does, and stops every request`, async () => {
+    const e = await setup();
+    try {
+      e.a.fail = (p, q) => (p === '/alerts' && q.start_time_in_usecs === undefined ? status : undefined);
+      const r = await e.call('alerts', { window: HOUR });
+      assert.equal(r.status, 'failed');
+      assert.equal(r.reason?.code, 'source_auth_rejected');
+      assert.equal(r.facts.length, 0);
+      e.a.fail = () => undefined;
+      const before = sent(e);
+      for (const [name, args] of EVERY_CALL) assert.equal((await e.call(name, args)).reason?.code, 'source_auth_rejected', name);
+      assert.equal(sent(e), before, 'no request after the refusal');
+    } finally { await e.close(); }
+  });
+}
+
+test('rc.17 alerts: a kept oldest alert is used only for a window that starts before it; a full answer is read again in the call', async () => {
+  let clock = Date.parse('2026-12-30T00:00:00Z');
+  const e = await setup({ now: () => clock });
+  try {
+    // the oldest alert held is 10 minutes after the start of HOUR: unknown, and kept for an hour
+    const ask = () => e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.equal((await ask()).coverage.reason, beforeReason(['prod-a', '2026-01-01T00:10:00.000Z']));
+    assert.equal(heldReqs(e.a).length, 1);
+    clock += 59 * 60_000;
+    assert.equal((await ask()).coverage.reason, beforeReason(['prod-a', '2026-01-01T00:10:00.000Z']));
+    assert.equal(heldReqs(e.a).length, 1, 'within the hour, a window before what was kept: no request');
+    clock += 2 * 60_000;
+    assert.equal((await ask()).coverage.source, 'unknown');
+    assert.equal(heldReqs(e.a).length, 2, 'after the hour: asked again');
+    // a window inside what is held (an older alert, once what was kept has expired; Prism itself never adds older ones): every
+    // full answer reads again, within the hour too
+    e.a.alerts.push(oldAlert(e.a, 10));
+    clock += 61 * 60_000;
+    assert.equal((await ask()).coverage.reason, FULL_ONE);
+    clock += 10 * 60_000;
+    assert.equal((await ask()).coverage.reason, FULL_ONE);
+    assert.equal(heldReqs(e.a).length, 4, 'full is said only from a read made in the call');
+    // the alerts read in the window are always read: only the oldest held alert is kept
+    assert.ok(e.a.requests.filter((q) => q.path === '/alerts' && q.query.start_time_in_usecs !== undefined).length >= 5);
+  } finally { await e.close(); }
+  // two cluster names on one Prism and one cluster UUID are read once
+  const m = await setup({ many: 2 });
+  try {
+    m.a.alerts.push(oldAlert(m.a, 10));
+    m.b.alerts.push(oldAlert(m.b, 10));
+    const r = await m.call('alerts', { window: HOUR });
+    assert.equal(r.coverage.source, 'full');
+    assert.equal(heldReqs(m.a).length, 1);
+    assert.equal(heldReqs(m.b).length, 1);
+  } finally { await m.close(); }
+});
+
+test('rc.17 alerts: two clusters with different oldest alerts: a window before one of them names only that one, before both names both', async () => {
+  const e = await setup();
+  try {
+    e.a.alerts.push(oldAlert(e.a, 10));
+    e.b.alerts.push(oldAlert(e.b, 20));
+    const r = await e.call('alerts', { window: HOUR });
+    assert.equal(r.coverage.source, 'full');
+    assert.equal(r.coverage.reason, FULL_EACH);
+    const wide = await e.call('alerts', { window: { start: '2025-12-17T00:00:00Z', end: '2026-01-01T01:00:00Z' } });
+    assert.deepEqual([wide.count.precision, wide.coverage.source], ['exact', 'unknown']);
+    assert.equal(wide.coverage.reason, beforeReason(['prod-a', '2025-12-22T00:00:00.000Z']));
+    const wider = await e.call('alerts', { window: { start: '2025-12-11T00:00:00Z', end: '2026-01-01T01:00:00Z' } });
+    assert.equal(wider.coverage.reason, beforeReason(['prod-a', '2025-12-22T00:00:00.000Z'], ['prod-b', '2025-12-12T00:00:00.000Z']));
+    assert.equal(heldReqs(e.a).length, 1, 'prod-a: the later windows start before what was kept, no request');
+    assert.equal(heldReqs(e.b).length, 2, 'prod-b: read again where it would be full (wide), not where it starts before it (wider)');
+  } finally { await e.close(); }
+});
+
+test('rc.17 alerts: alerts dropped within the hour after a full answer: the next answer is not full (Codex P1-01: 4 -> 3 -> 3)', async () => {
+  let clock = Date.parse('2026-12-30T00:00:00Z');
+  const e = await setup({ now: () => clock });
+  try {
+    const start = T0 - 7 * DAY;
+    const win = fromMs(start);
+    // one alert a minute before the window start, one a minute after it (in the window)
+    e.a.alerts.push({ ...e.a.alerts[0]!, id: 'edge-before', created_time_stamp_in_usecs: US(start - 60_000) });
+    e.a.alerts.push({ ...e.a.alerts[0]!, id: 'edge-in', created_time_stamp_in_usecs: US(start + 60_000) });
+    const first = await e.call('alerts', { cluster: 'prod-a', window: win });
+    assert.deepEqual([first.count.value, first.count.precision, first.coverage.source], [4, 'exact', 'full']);
+    // Prism drops the two oldest, one of them in the window
+    e.a.alerts = e.a.alerts.filter((a) => !String(a.id).startsWith('edge-'));
+    clock += 59 * 60_000;
+    const second = await e.call('alerts', { cluster: 'prod-a', window: win });
+    assert.deepEqual([second.count.value, second.count.precision, second.coverage.source], [3, 'exact', 'unknown']);
+    assert.equal(second.coverage.reason, beforeReason(['prod-a', '2026-01-01T00:10:00.000Z']));
+    assert.ok(!/none in the window were dropped/.test(JSON.stringify(second)));
+    clock += 2 * 60_000;
+    const third = await e.call('alerts', { cluster: 'prod-a', window: win });
+    assert.deepEqual([third.count.value, third.coverage.source, third.coverage.reason], [3, 'unknown', second.coverage.reason]);
+  } finally { await e.close(); }
+  // two clusters, one kept as it was and one cleaned: the answer is not full
+  let c2 = Date.parse('2026-12-30T00:00:00Z');
+  const m = await setup({ now: () => c2 });
+  try {
+    m.a.alerts.push(oldAlert(m.a, 10));
+    m.b.alerts.push(oldAlert(m.b, 10));
+    assert.equal((await m.call('alerts', { window: HOUR })).coverage.reason, FULL_EACH);
+    m.b.alerts = m.b.alerts.filter((a) => !String(a.id).startsWith('old-'));
+    c2 += 30 * 60_000;
+    const r = await m.call('alerts', { window: HOUR });
+    assert.equal(r.coverage.source, 'unknown');
+    assert.equal(r.coverage.reason, beforeReason(['prod-b', '2026-01-01T00:10:00.000Z']));
+  } finally { await m.close(); }
+  // a full answer that cannot be read again in the call (less than two seconds left) keeps today's reason
+  let c3 = Date.parse('2026-12-30T00:00:00Z');
+  const t = await setup({ now: () => c3 });
+  try {
+    t.a.alerts.push(oldAlert(t.a, 10));
+    assert.equal((await t.call('alerts', { cluster: 'prod-a', window: HOUR })).coverage.source, 'full');
+    t.a.fail = (p, q) => (p === '/alerts' && q.start_time_in_usecs === undefined ? 500 : undefined);
+    c3 += 5 * 60_000;
+    const r = await t.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.deepEqual([r.coverage.source, r.coverage.reason], ['unknown', HELD_UNKNOWN], 'what was kept never makes it full');
+  } finally { await t.close(); }
+});
+
+test('rc.17 alerts: page 1 with more rows than the total it gives is not trusted (Codex P1-01)', async () => {
+  const e = await setup();
+  try {
+    e.a.alerts.push(oldAlert(e.a, 10));
+    e.a.edit = (p, q, b) => (p === '/alerts' && q.start_time_in_usecs === undefined ? { ...b, metadata: { ...b.metadata, grand_total_entities: 1 } } : b);
+    const r = await e.call('alerts', { cluster: 'prod-a', window: HOUR });
+    assert.deepEqual([r.count.precision, r.coverage.source, r.coverage.reason], ['exact', 'unknown', HELD_UNKNOWN]);
+  } finally { await e.close(); }
+});
+
+test('rc.17 alerts: a read in parts asks from when Prism holds alerts only in the part that completes the count, for every cluster', async () => {
+  // ten clusters: the first part reads eight (not complete: a cursor), the last part the other two and completes the count
+  const e = await setup();
+  const n = await ninePlusTwo(e);
+  try {
+    for (const fp of [e.a, e.b, ...n.extra]) fp.alerts.push(oldAlert(fp, 10));
+    n.extra[0]!.alerts.push(oldAlert(n.extra[0]!, 15));
+    const parts = await allParts(e, 'alerts', { window: HOUR, limit: 100 });
+    assert.equal(parts.length, 2);
+    assert.equal(parts[0]!.coverage.source, 'partial');
+    assert.deepEqual([parts[1]!.count.precision, parts[1]!.coverage.source], ['exact', 'full']);
+    assert.equal(parts[1]!.coverage.reason, FULL_EACH);
+    for (const fp of [e.a, e.b, ...n.extra]) assert.equal(heldReqs(fp).length, 1, 'read once, in the last part');
+  } finally { await n.close(); await e.close(); }
+  // a list read across parts (page limit) is a lower bound: nothing is asked
+  const p = await setup({ prism: { pageSize: 2, maxPages: 1 } });
+  try {
+    p.a.alerts.push(oldAlert(p.a, 10));
+    const parts = await allParts(p, 'alerts', { cluster: 'prod-a', window: HOUR });
+    assert.ok(parts.length > 1);
+    assert.equal(parts.at(-1)!.coverage.source, 'partial');
+    assert.equal(heldReqs(p.a).length, 0);
+  } finally { await p.close(); }
 });

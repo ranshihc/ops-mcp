@@ -11,7 +11,9 @@
 |---|---|---|
 | `metric_stats` | 某個目標某項指標的平均、最大值與發生時間、最小值與最後一個值 | `target`、`metric`、`layer`、`window` |
 | `metric_rank` | 依平均、最大或最小值排出前後幾名，或列出超過門檻的所有目標 | `metric`、`layer`、`window`、`stat`、`order`、`top_n`、`threshold` |
-| `target_list` | 某個 layer 目前有哪些目標 | `layer`、`contains` |
+| `target_list` | 某個 layer 目前有哪些目標；沒給 `layer` 時查所有 layer | `layer`、`contains` |
+
+沒給 `layer` 時，`target_list` 會查每個 layer（每個 layer 一個存在查詢，同時送出，限在呼叫端範圍內），每個名稱都附上它的 `layer`；同一個名稱出現在兩個 layer 時列兩筆（各自的 layer），並用一條限制說明有幾個這樣的名稱。`count` 與 `maxSeries` 套在合併後的清單上，依名稱、再依 layer 排序。有些 layer 讀不到時，仍列出讀得到的 layer，結果是 `partial`，原因裡寫出讀不到的 layer，`count` 是 `lower_bound`；所有 layer 都讀不到時，結果是 `failed`，和只查一個 layer 時相同。有給 `layer` 時，每筆仍只有 `target`，和以前一樣。
 
 <a id="grid"></a>
 ## 所有數字用同一組時間點

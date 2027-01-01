@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { ToolError } from '../../../shared/src/errors.ts';
 import { intInRange, oneOf, plainText, timeWindow, type ParsedWindow } from '../../../shared/src/params.ts';
-import { baseResult, errorResult, exactCount, noTruncation, notApplicableCount, type ToolResult } from '../../../shared/src/result.ts';
+import { baseResult, errorResult, exactCount, lowerBoundCount, noTruncation, notApplicableCount, type ToolResult } from '../../../shared/src/result.ts';
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import type { PromClient, Sample } from './client.ts';
 import type { PromConfig } from './config.ts';
@@ -260,28 +260,59 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
       ...common,
       name: 'target_list',
       title: 'List the targets of a layer',
-      description: `Names of the targets currently present in one layer (as the metrics name them). Layers: ${layerList}. Use the names with metric_stats.`,
+      description: `Names of the targets currently present in a layer (as the metrics name them). Layers: ${layerList}. `
+        + 'Without layer, every layer is searched and each name comes with its layer. Use the names with metric_stats. '
+        + 'metric_stats finds the layer by itself when layer is left out, so a known name can go straight to metric_stats.',
       inputSchema: {
-        layer: z.string().max(41),
+        layer: z.string().max(41).optional(),
         contains: z.string().max(100).optional().describe('only names containing this text (case-insensitive)'),
       },
       async handler(args, ctx) {
-        const layer = oneOf(args.layer, Object.keys(cfg.layers), 'layer');
-        const label = cfg.layers[layer]!.label;
+        // rc.17: layer is optional. A model that does not know which layer holds a name used to try the layers one call at
+        // a time and could spend its whole call budget before asking for the metric it needed
+        const one = args.layer === undefined ? null : oneOf(args.layer, Object.keys(cfg.layers), 'layer');
+        const layers = one === null ? Object.keys(cfg.layers) : [one];
         const contains = args.contains === undefined ? null : plainText(args.contains, 'contains', 100).toLowerCase();
+        // the caller's scope is checked before any query, so a caller with no scope is refused as before
+        const scoped = layers.map((layer) => ({ layer, label: cfg.layers[layer]!.label, matchers: scopeMatchers(ctx, cfg.layers[layer]!.label) }));
         const now = Date.now();
-        const rows = await client.instant(`count by(${label})(${presence(layer, scopeMatchers(ctx, label))})`, now / 1000, ctx.signal);
-        const all = [...new Set(rows.map((s) => String(s.metric?.[label] ?? '')).filter(Boolean))]
-          .filter((n) => contains === null || n.toLowerCase().includes(contains)).sort();
+        const read = await Promise.allSettled(scoped.map(async ({ layer, label, matchers }) => {
+          const rows = await client.instant(`count by(${label})(${presence(layer, matchers)})`, now / 1000, ctx.signal);
+          return [...new Set(rows.map((s) => String(s.metric?.[label] ?? '')).filter(Boolean))]
+            .filter((n) => contains === null || n.toLowerCase().includes(contains));
+        }));
+        // rc.17: a layer that could not be read must not make the list look complete. Some layers read: their targets are
+        // listed, the result is partial and names the missing layers, and the count is a lower bound. No layer read (or the
+        // one asked for failed): the error of the first layer, as before, since a list with no layer in it says nothing
+        const failed: Array<{ layer: string; error: ToolError }> = [];
+        read.forEach((x, i) => {
+          if (x.status === 'fulfilled') return;
+          if (!(x.reason instanceof ToolError)) throw x.reason;
+          failed.push({ layer: layers[i]!, error: x.reason });
+        });
+        if (failed.length === layers.length) throw failed[0]!.error;
+        const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        // a name present in two layers is two rows (one per layer): the layers are different views, each with its metrics
+        const all = read.flatMap((x, i) => (x.status === 'fulfilled' ? x.value.map((target) => ({ target, layer: layers[i]! })) : []))
+          .sort((a, b) => cmp(a.target, b.target) || cmp(a.layer, b.layer));
         const r = baseResult(init(ctx, 'query'));
-        r.facts = all.slice(0, cfg.maxSeries).map((n) => ({ target: n }));
-        r.count = exactCount(all.length, 'targets', `targets present in layer ${layer}${contains ? ` whose name contains "${contains}"` : ''}`);
+        // with a layer the rows stay { target } as before; without one each row says its layer
+        r.facts = all.slice(0, cfg.maxSeries).map((x) => (one === null ? { target: x.target, layer: x.layer } : { target: x.target }));
+        const population = `targets present in ${one === null ? 'any layer' : `layer ${one}`}${contains ? ` whose name contains "${contains}"` : ''}`;
+        r.count = failed.length ? lowerBoundCount(all.length, 'targets', population) : exactCount(all.length, 'targets', population);
         r.time = { kind: 'snapshot', observedAt: new Date(now).toISOString() };
+        const current = 'targets with a current sample; a target that stopped reporting more than a few minutes ago is not listed';
         r.coverage = {
-          source: 'full', reason: 'targets with a current sample; a target that stopped reporting more than a few minutes ago is not listed',
+          source: failed.length ? 'partial' : 'full',
+          reason: failed.length
+            ? `${failed.map((x) => `layer ${x.layer} could not be read (${x.error.message})`).join('; ')}; ${failed.length === 1 ? 'its' : 'their'} targets are not listed or counted. Other layers: ${current}`
+            : current,
           truncated: { ...noTruncation(), byRows: all.length > cfg.maxSeries },
         };
         if (all.length > cfg.maxSeries) r.limitations.push(`only the first ${cfg.maxSeries} names are listed; narrow with contains`);
+        // rc.17: said only when it happens, so a count of rows is not read as a count of distinct names
+        const twice = new Set(all.filter((x, i) => i > 0 && all[i - 1]!.target === x.target).map((x) => x.target)).size;
+        if (twice) r.limitations.push(`${twice} ${twice === 1 ? 'name is' : 'names are'} present in more than one layer; each is listed and counted once per layer`);
         return r;
       },
     },

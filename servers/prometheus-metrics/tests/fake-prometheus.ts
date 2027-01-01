@@ -55,6 +55,8 @@ export interface Fake {
   url: string;
   queries: Array<{ path: string; params: Record<string, string>; auth: string | undefined }>;
   mode: Mode;
+  /** rc.17: queries matching this fail as bad_data (one layer failing while the others answer); null = none */
+  failQuery: RegExp | null;
   close(): Promise<void>;
 }
 
@@ -166,12 +168,13 @@ function evalRange(q: string, start: number, end: number, step: number): unknown
 }
 
 export async function startFake(): Promise<Fake> {
-  const fake: Fake = { url: '', queries: [], mode: 'normal', close: async () => {} };
+  const fake: Fake = { url: '', queries: [], mode: 'normal', failQuery: null, close: async () => {} };
   const server: Server = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://x');
     const params = Object.fromEntries(u.searchParams.entries());
     fake.queries.push({ path: u.pathname, params, auth: req.headers.authorization });
     const json = (code: number, body: unknown) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (fake.failQuery?.test(params.query ?? '')) return json(400, { status: 'error', errorType: 'bad_data', error: 'parse error: secret-looking text that must not be echoed' });
     switch (fake.mode) {
       case 'bad_data': return json(400, { status: 'error', errorType: 'bad_data', error: 'parse error: secret-looking text that must not be echoed' });
       case 'prom_timeout': return json(503, { status: 'error', errorType: 'timeout', error: 'query timed out in expression evaluation' });

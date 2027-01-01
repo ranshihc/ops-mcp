@@ -59,7 +59,7 @@ function setup(fake: Fake, over: Partial<PromConfig> = {}, prom: Partial<PromCon
     assert.ok(!JSON.stringify(r).includes(PROM_TOKEN), 'the Prometheus token never appears in a result');
     return r;
   };
-  return { cfg, common, call };
+  return { cfg, common, call, tools };
 }
 
 const f = (r: ToolResult, i = 0) => r.facts[i] as Record<string, unknown>;
@@ -256,6 +256,109 @@ test('prometheus-metrics tools against a fake Prometheus', async (t) => {
       assert.deepEqual(some.facts.map((x) => x.target), ['web-01', 'web-02']);
       const vm = await call('target_list', { layer: 'vm' });
       assert.deepEqual(vm.facts, [{ target: 'vm-a' }, { target: 'vm-b' }]);
+    });
+
+    await t.test('rc.17 target_list without a layer: every layer, one row per name and layer', async () => {
+      fake.queries.length = 0;
+      // the input schema itself lets layer out (an MCP client checks the arguments against it before the call reaches the tool)
+      const schema = setup(fake).tools.target_list!.inputSchema as unknown as Record<string, { safeParse: (v: unknown) => { success: boolean } }>;
+      assert.equal(schema.layer!.safeParse(undefined).success, true);
+      const all = await call('target_list', {});
+      assert.equal(all.status, 'ok');
+      assert.deepEqual(all.facts.map((x) => [x.target, x.layer]), [
+        ['APP-1', 'host'], ['app-1', 'host'], ['db-01', 'host'], ['idle-01', 'host'], ['vm-a', 'vm'], ['vm-b', 'vm'], ['web-01', 'host'], ['web-02', 'host'],
+      ]);
+      assert.deepEqual([all.count.value, all.count.precision, all.count.population], [8, 'exact', 'targets present in any layer']);
+      assert.equal(all.coverage.source, 'full');
+      assert.deepEqual(all.limitations, []);
+      // one presence query per layer
+      assert.equal(fake.queries.length, 2);
+      assert.deepEqual(fake.queries.map((q) => /vm_up/.test(q.params.query ?? '')).sort(), [false, true]);
+      // contains works across the layers
+      const b = await call('target_list', { contains: 'B' });
+      assert.deepEqual(b.facts, [{ target: 'db-01', layer: 'host' }, { target: 'vm-b', layer: 'vm' }, { target: 'web-01', layer: 'host' }, { target: 'web-02', layer: 'host' }]);
+      assert.deepEqual([b.count.value, b.count.population], [4, 'targets present in any layer whose name contains "b"']);
+      // with a layer the output is what it was: rows without a layer, the population of that layer
+      const host = await call('target_list', { layer: 'host', contains: 'web' });
+      assert.deepEqual(host.facts, [{ target: 'web-01' }, { target: 'web-02' }]);
+      assert.deepEqual([host.count.value, host.count.population], [2, 'targets present in layer host whose name contains "web"']);
+    });
+
+    await t.test('rc.17 target_list without a layer: a name in two layers is listed once per layer', async () => {
+      const { call: twin } = setup(fake, {
+        layers: {
+          host: { description: 'hosts', label: 'instance', presence: 'up{job="node",{{sel}}}' },
+          host2: { description: 'hosts again', label: 'instance', presence: 'up{job="node",{{sel}}}' },
+          vm: { description: 'vms', label: 'vm', presence: 'vm_up{{{sel}}}' },
+        },
+        metrics: { cpu: { description: 'CPU busy', unit: '%', formulas: { host: 'cpu_idle{{{sel}}}' }, perTarget: 'avg' } },
+      } as Partial<PromConfig>);
+      const r = await twin('target_list', { contains: 'web' });
+      assert.deepEqual(r.facts, [
+        { target: 'web-01', layer: 'host' }, { target: 'web-01', layer: 'host2' }, { target: 'web-02', layer: 'host' }, { target: 'web-02', layer: 'host2' },
+      ]);
+      assert.equal(r.count.value, 4);
+      assert.ok(r.limitations.includes('2 names are present in more than one layer; each is listed and counted once per layer'), r.limitations.join(' | '));
+      const one = await twin('target_list', { contains: 'web-02' });
+      assert.ok(one.limitations.includes('1 name is present in more than one layer; each is listed and counted once per layer'));
+      // with a layer there is no such note
+      assert.deepEqual((await twin('target_list', { layer: 'host2', contains: 'web' })).limitations, []);
+    });
+
+    await t.test('rc.17 target_list without a layer: maxSeries applies to the combined list', async () => {
+      const { call: callSmall } = setup(fake, { maxSeries: 3 });
+      const r = await callSmall('target_list', {});
+      assert.deepEqual(r.facts, [{ target: 'APP-1', layer: 'host' }, { target: 'app-1', layer: 'host' }, { target: 'db-01', layer: 'host' }]);
+      assert.deepEqual([r.count.value, r.count.precision], [8, 'exact']);
+      assert.equal(r.status, 'partial');
+      assert.equal(r.coverage.truncated.byRows, true);
+      assert.deepEqual(r.limitations, ['only the first 3 names are listed; narrow with contains']);
+      // the cut is made after the layers are merged and sorted, not per layer
+      const b = await callSmall('target_list', { contains: 'b' });
+      assert.deepEqual(b.facts, [{ target: 'db-01', layer: 'host' }, { target: 'vm-b', layer: 'vm' }, { target: 'web-01', layer: 'host' }]);
+      assert.equal(b.count.value, 4); assert.equal(b.coverage.truncated.byRows, true);
+    });
+
+    await t.test('rc.17 target_list without a layer: the caller scope applies in every layer', async () => {
+      fake.queries.length = 0;
+      const r = await call('target_list', {}, 1);
+      assert.deepEqual(r.facts, [{ target: 'web-01', layer: 'host' }, { target: 'web-02', layer: 'host' }]);
+      assert.equal(r.count.value, 2); assert.equal(r.status, 'ok');
+      assert.equal(fake.queries.length, 2);
+      assert.ok(fake.queries.every((q) => (q.params.query ?? '').includes('(?i)^(?:web') && !/=~"\.\+"/.test(q.params.query ?? '')), fake.queries.map((q) => q.params.query).join(' | '));
+      // a caller with no scope is refused before any query
+      fake.queries.length = 0;
+      const none = await call('target_list', {}, 2);
+      assert.deepEqual([none.status, none.reason?.code], ['denied', 'scope_not_granted']);
+      assert.equal(fake.queries.length, 0);
+    });
+
+    await t.test('rc.17 target_list without a layer: a layer that fails makes the list partial; all failing is the old error', async () => {
+      fake.failQuery = /vm_up/;
+      try {
+        const r = await call('target_list', {});
+        assert.equal(r.status, 'partial');
+        assert.deepEqual(r.facts.map((x) => x.layer), ['host', 'host', 'host', 'host', 'host', 'host']);
+        assert.deepEqual([r.count.value, r.count.precision, r.count.population], [6, 'lower_bound', 'targets present in any layer']);
+        assert.equal(r.coverage.source, 'partial');
+        assert.match(r.coverage.reason!, /^layer vm could not be read \(Prometheus error \(bad_data\)\); its targets are not listed or counted\. Other layers: targets with a current sample/);
+        assert.ok(!JSON.stringify(r).includes('secret-looking'));
+        // the layer asked for failing is the old failed result
+        const vm = await call('target_list', { layer: 'vm' });
+        assert.deepEqual([vm.status, vm.reason?.code], ['failed', 'source_error']);
+        // another layer asked for is not affected
+        assert.equal((await call('target_list', { layer: 'host' })).status, 'ok');
+      } finally {
+        fake.failQuery = null;
+      }
+      fake.mode = 'bad_data';
+      try {
+        const r = await call('target_list', {});
+        assert.deepEqual([r.status, r.reason?.code, r.facts.length], ['failed', 'source_error', 0]);
+        assert.ok(!JSON.stringify(r).includes('secret-looking'));
+      } finally {
+        fake.mode = 'normal';
+      }
     });
 
     await t.test('scope: out-of-scope target, scoped ranking and list, no scope at all', async () => {

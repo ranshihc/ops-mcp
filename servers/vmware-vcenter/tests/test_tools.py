@@ -1284,3 +1284,310 @@ def test_a_refusal_met_during_a_call_is_its_answer_even_when_the_tool_had_an_ans
     e.src.refuse_during = '2026-01-09T08:00:00.000Z'
     r = e.call(tool, args)
     assert (r['status'], r['reason']['code']) == ('failed', 'source_auth_rejected') and not r['facts']
+
+
+# ---- rc.17: datastores above a level, cluster names offered, the window refusal names what vCenter keeps ------------
+
+def _accessible(env: Env) -> None:
+    """ds-local (90 % used) is inaccessible in the synthetic vCenter; tests of the level itself make it accessible."""
+    next(d for d in env.src.snap.datastores if d['id'] == 'datastore-3')['accessible'] = True
+
+
+def test_min_used_percent_an_inaccessible_datastore_is_of_unknown_usage_never_a_settled_no_rc17_r2(env: Env) -> None:
+    # Codex P1-02 row 4: ds-local is inaccessible and shows the 90 % vCenter saw last
+    high = env.call('datastore_usage', {'minUsedPercent': 95})
+    assert (high['status'], high['coverage']['source'], high['facts']) == ('partial', 'partial', [])
+    assert high['count'] == {'value': 0, 'precision': 'lower_bound', 'unit': 'rows', 'population': 'datastores at or above 95% used'}
+    assert 'no datastore with a known used percent is at or above 95% used; the fullest of those is ds-a at 90% used' in high['limitations']
+    assert any(x.startswith('1 datastore(s) whose used percent is not known now') and 'not known to be accessible' in x for x in high['limitations'])
+    assert 'no datastore is at or above 95% used' not in ' '.join(high['limitations'])
+    low = env.call('datastore_usage', {'minUsedPercent': 80})
+    assert [d['name'] for d in low['facts']] == ['ds-a'] and low['count']['precision'] == 'lower_bound'
+    # without the level it is listed with what vCenter saw last, as before
+    plain = env.call('datastore_usage', {})
+    assert 'ds-local' in [d['name'] for d in plain['facts']]
+    assert 'an inaccessible datastore reports the capacity and free space vCenter saw last' in plain['limitations']
+
+
+def test_min_used_percent_accessibility_not_read_is_of_unknown_usage_rc17_r3(env: Env) -> None:
+    # Codex r2 diff review P1-02: summary.accessible not returned (NoPermission): ds-local's 90 % may be a last-seen value
+    ds = next(d for d in env.src.snap.datastores if d['id'] == 'datastore-3')
+    ds['accessible'] = None
+    env.src.snap.errors = [{'kind': 'datastore', 'id': 'datastore-3', 'property': 'summary.accessible', 'fault': 'NoPermission'}]
+    for floor in (80, 95):
+        r = env.call('datastore_usage', {'minUsedPercent': floor})
+        assert 'ds-local' not in [d['name'] for d in r['facts']], floor
+        assert (r['status'], r['coverage']['source'], r['count']['precision']) == ('partial', 'partial', 'lower_bound'), floor
+        assert any(x.startswith('1 datastore(s) whose used percent is not known now') for x in r['limitations']), floor
+        # the read error of the datastore left out stays in the answer
+        assert any('summary.accessible' in x for x in r['limitations']), floor
+    # 80: ds-a (accessible, 90 %) is still listed; 95: the fullest named is only one whose usage is current
+    assert [d['name'] for d in env.call('datastore_usage', {'minUsedPercent': 80})['facts']] == ['ds-a']
+    high = env.call('datastore_usage', {'minUsedPercent': 95})
+    assert 'no datastore with a known used percent is at or above 95% used; the fullest of those is ds-a at 90% used' in high['limitations']
+    assert not any(x.startswith('no datastore is at or above') for x in high['limitations'])
+    # pages keep the level and the lower bound
+    p = env.call('datastore_usage', {'minUsedPercent': 0, 'limit': 1})
+    assert p['count']['precision'] == 'lower_bound' and p['nextCursor']
+    q = env.call('datastore_usage', {'minUsedPercent': 0, 'limit': 1, 'cursor': p['nextCursor']})
+    assert q['count']['precision'] == 'lower_bound'
+    # without a level it is listed, as before
+    assert 'ds-local' in [d['name'] for d in env.call('datastore_usage', {})['facts']]
+
+
+def test_cluster_datastores_that_cannot_be_placed_make_the_answer_partial_rc17_r2(env: Env) -> None:
+    # Codex P1-02 row 3: vCenter did not return which hosts mount ds-a (the source then has no host ids for it)
+    _accessible(env)
+    ds = next(d for d in env.src.snap.datastores if d['id'] == 'datastore-1')
+    ds['hostIds'] = []
+    env.src.snap.errors = [{'kind': 'datastore', 'id': 'datastore-1', 'property': 'host', 'fault': 'NoPermission'}]
+    r = env.call('datastore_usage', {'minUsedPercent': 80, 'cluster': 'prod-a'})
+    assert (r['status'], r['coverage']['source'], r['facts']) == ('partial', 'partial', [])
+    assert r['count']['precision'] == 'lower_bound'
+    assert any(x.startswith('1 datastore(s) are not listed because vCenter did not return which hosts mount them') for x in r['limitations'])
+    assert 'no datastore known to be in this cluster is at or above 80% used' in r['limitations']
+    assert not any(x.startswith('no datastore is at or above') for x in r['limitations'])
+    # the same gap without a level: the cluster list is partial too
+    plain = env.call('datastore_usage', {'cluster': 'prod-a'})
+    assert (plain['status'], plain['count']['precision']) == ('partial', 'lower_bound')
+    # ds-a cannot be placed in any cluster, so prod-b cannot rule it out either
+    assert env.call('datastore_usage', {'minUsedPercent': 30, 'cluster': 'prod-b'})['count']['precision'] == 'lower_bound'
+    # no cluster asked (unrestricted): every datastore is in the list, nothing to place
+    every = env.call('datastore_usage', {'minUsedPercent': 80})
+    assert [d['name'] for d in every['facts']] == ['ds-a', 'ds-local'] and every['count']['precision'] == 'exact'
+
+
+def test_cluster_a_host_without_its_cluster_leaves_its_datastores_unplaced_rc17_r2(env: Env) -> None:
+    # one sure hit (ds-a in prod-a) and one datastore on a host whose cluster vCenter did not return (ds-local on host-4)
+    _accessible(env)
+    env.src.snap.errors = [{'kind': 'host', 'id': 'host-4', 'property': 'parent', 'fault': 'NoPermission'}]
+    r = env.call('datastore_usage', {'minUsedPercent': 80, 'cluster': 'prod-a'})
+    assert [d['name'] for d in r['facts']] == ['ds-a']
+    assert (r['status'], r['count']['value'], r['count']['precision']) == ('partial', 1, 'lower_bound')
+    assert any(x.startswith('1 datastore(s) are not listed') for x in r['limitations'])
+    # across pages the count stays a lower bound
+    p = env.call('datastore_usage', {'minUsedPercent': 0, 'cluster': 'prod-a', 'limit': 1})
+    assert p['count']['precision'] == 'lower_bound'
+
+
+def test_cluster_with_no_host_and_no_gap_is_an_exact_zero_rc17_r2(env: Env) -> None:
+    env.src.snap.clusters.append({'id': 'domain-c9', 'name': 'empty', 'drsEnabled': False, 'drsBehavior': None, 'haEnabled': False})
+    r = env.call('datastore_usage', {'minUsedPercent': 80, 'cluster': 'empty'})
+    assert (r['status'], r['facts'], r['count']['value'], r['count']['precision']) == ('ok', [], 0, 'exact')
+
+
+def test_cluster_gap_outside_a_restricted_callers_view_is_told_without_names_or_counts_rc17_r2(env: Env) -> None:
+    _accessible(env)
+    ds = next(d for d in env.src.snap.datastores if d['id'] == 'datastore-2')
+    ds['hostIds'] = []
+    env.src.snap.errors = [{'kind': 'datastore', 'id': 'datastore-2', 'property': 'host', 'fault': 'NoPermission'}]
+    for args in ({'minUsedPercent': 95}, {'minUsedPercent': 95, 'cluster': 'prod-a'}, {}):
+        r = env.call('datastore_usage', args, 'prod-a-team')
+        assert (r['status'], r['count']['precision']) == ('partial', 'lower_bound'), args
+        assert ("vCenter did not say where some datastores or hosts belong, so datastores of the caller's clusters may be "
+                'missing from this list') in r['limitations']
+        text = json.dumps(r)
+        assert 'ds-b' not in text and 'datastore-2' not in text and '1 datastore' not in text, args
+    # no gap anywhere: the restricted answer is as before
+    env.src.snap.errors = []
+    ds['hostIds'] = ['host-3']
+    assert env.call('datastore_usage', {'minUsedPercent': 95}, 'prod-a-team')['count']['precision'] == 'exact'
+
+def test_min_used_percent_lists_only_datastores_at_or_above_the_level_rc17(env: Env) -> None:
+    _accessible(env)
+    r = env.call('datastore_usage', {'minUsedPercent': 50})
+    assert r['status'] == 'ok', r
+    assert [d['name'] for d in r['facts']] == ['ds-a', 'ds-local']
+    assert r['count'] == {'value': 2, 'precision': 'exact', 'unit': 'rows', 'population': 'datastores at or above 50% used'}
+    # the level itself is in (at or above); 0 lists every datastore with a known usage
+    assert [d['name'] for d in env.call('datastore_usage', {'minUsedPercent': 90})['facts']] == ['ds-a', 'ds-local']
+    assert [d['name'] for d in env.call('datastore_usage', {'minUsedPercent': 0})['facts']] == ['ds-a', 'ds-local', 'ds-b']
+    assert [d['name'] for d in env.call('datastore_usage', {'minUsedPercent': 30, 'cluster': 'prod-b'})['facts']] == ['ds-b']
+    assert env.call('datastore_usage', {'minUsedPercent': 80.5})['count']['population'] == 'datastores at or above 80.5% used'
+    # a restricted caller: only its datastores
+    assert [d['name'] for d in env.call('datastore_usage', {'minUsedPercent': 30}, 'prod-a-team')['facts']] == ['ds-a']
+    # without the argument nothing changes: no population, every datastore
+    plain = env.call('datastore_usage', {})
+    assert 'population' not in plain['count'] and len(plain['facts']) == 3
+
+
+def test_min_used_percent_with_none_at_the_level_states_the_fullest_rc17(env: Env) -> None:
+    _accessible(env)
+    r = env.call('datastore_usage', {'minUsedPercent': 95})
+    assert (r['status'], r['facts'], r['nextCursor']) == ('ok', [], None)
+    assert r['count'] == {'value': 0, 'precision': 'exact', 'unit': 'rows', 'population': 'datastores at or above 95% used'}
+    # ds-a and ds-local are both 90 %: the name breaks the tie, as in the row order
+    assert 'no datastore is at or above 95% used; the fullest is ds-a at 90% used' in r['limitations']
+    lim = env.call('datastore_usage', {'minUsedPercent': 95, 'cluster': 'prod-b'})
+    assert 'no datastore is at or above 95% used; the fullest is ds-b at 40% used' in lim['limitations']
+    # a restricted caller hears only of its own datastores
+    mine = env.call('datastore_usage', {'minUsedPercent': 95}, 'prod-a-team')
+    assert 'no datastore is at or above 95% used; the fullest is ds-a at 90% used' in mine['limitations']
+    assert 'ds-b' not in json.dumps(mine) and 'ds-local' not in json.dumps(mine)
+    # a level that some datastores reach says nothing of the fullest
+    assert not any('the fullest is' in x for x in env.call('datastore_usage', {'minUsedPercent': 50})['limitations'])
+
+
+def test_min_used_percent_leaves_out_unknown_usage_and_counts_it_rc17(env: Env) -> None:
+    _accessible(env)
+    next(d for d in env.src.snap.datastores if d['id'] == 'datastore-2')['capacityBytes'] = 0
+    r = env.call('datastore_usage', {'minUsedPercent': 30})
+    assert [d['name'] for d in r['facts']] == ['ds-a', 'ds-local']
+    assert (r['status'], r['coverage']['source']) == ('partial', 'partial')
+    assert r['count']['precision'] == 'lower_bound' and r['count']['value'] == 2
+    assert ('1 datastore(s) whose used percent is not known now (no free space reported, or not known to be accessible: vCenter keeps the '
+            'last value it saw) are not listed, so it is not known whether they are at or above 30%') in r['limitations']
+    none = env.call('datastore_usage', {'minUsedPercent': 95})
+    assert 'no datastore with a known used percent is at or above 95% used; the fullest of those is ds-a at 90% used' in none['limitations']
+    assert none['status'] == 'partial' and none['count'] == {'value': 0, 'precision': 'lower_bound', 'unit': 'rows',
+                                                             'population': 'datastores at or above 95% used'}
+    # without the argument the datastore of unknown usage is listed last, as before
+    assert [d['name'] for d in env.call('datastore_usage', {})['facts']] == ['ds-a', 'ds-local', 'ds-b']
+    # no datastore with a known usage: no fullest is named
+    for d in env.src.snap.datastores:
+        d['freeBytes'] = None
+    allgone = env.call('datastore_usage', {'minUsedPercent': 10})
+    assert 'no datastore with a known used percent is at or above 10% used' in allgone['limitations']
+    assert '3 datastore(s) whose used percent is not known' in ' '.join(allgone['limitations'])
+
+
+def test_min_used_percent_read_errors_of_datastores_left_out_do_not_touch_the_answer_rc17(env: Env) -> None:
+    _accessible(env)
+    env.src.snap.errors = [{'kind': 'datastore', 'id': 'datastore-2', 'property': 'summary.type', 'fault': 'NoPermission'}]
+    assert env.call('datastore_usage', {'minUsedPercent': 50})['status'] == 'ok'
+    assert env.call('datastore_usage', {'minUsedPercent': 30})['status'] == 'partial'
+    assert env.call('datastore_usage', {})['status'] == 'partial'
+
+
+def test_min_used_percent_pages_with_the_filter_bound_in_the_cursor_rc17(env: Env) -> None:
+    _accessible(env)
+    p = env.call('datastore_usage', {'minUsedPercent': 50, 'limit': 1})
+    assert [d['name'] for d in p['facts']] == ['ds-a'] and p['nextCursor']
+    q = env.call('datastore_usage', {'minUsedPercent': 50, 'limit': 1, 'cursor': p['nextCursor']})
+    assert [d['name'] for d in q['facts']] == ['ds-local'] and q['nextCursor'] is None
+    assert q['count']['value'] == 2
+    # the cursor of one level does not continue another level, or the unfiltered list, and the other way round
+    for other in ({'minUsedPercent': 40, 'limit': 1}, {'limit': 1}):
+        bad = env.call('datastore_usage', {**other, 'cursor': p['nextCursor']})
+        assert bad['reason']['code'] == 'cursor_mismatch', other
+    u = env.call('datastore_usage', {'limit': 1})
+    assert env.call('datastore_usage', {'minUsedPercent': 50, 'limit': 1, 'cursor': u['nextCursor']})['reason']['code'] == 'cursor_mismatch'
+
+
+@pytest.mark.parametrize('value,code', [(-1, 'out_of_range'), (101, 'out_of_range'), (100.01, 'out_of_range'),
+                                        ('x', 'invalid_type'), ('80', 'invalid_type'), (True, 'invalid_type'),
+                                        (None, 'invalid_type')])
+def test_min_used_percent_out_of_range_or_not_a_number_is_refused_before_reading_rc17(env: Env, value: Any, code: str) -> None:
+    r = env.call('datastore_usage', {'minUsedPercent': value})
+    assert (r['status'], r['reason']['code']) == ('invalid_param', code)
+    assert env.src.calls == []
+
+
+def test_min_used_percent_is_in_the_schema_and_description_rc17() -> None:
+    d = Env().defs['datastore_usage']
+    assert d.input_schema['properties']['minUsedPercent']['minimum'] == 0
+    assert d.input_schema['properties']['minUsedPercent']['maximum'] == 100
+    assert 'To ask for datastores above a level, use minUsedPercent.' in d.description
+
+
+@pytest.mark.parametrize('tool', ['datastore_usage', 'cluster_summary'])
+def test_a_cluster_not_found_lists_the_cluster_names_the_caller_may_see_rc17(env: Env, tool: str) -> None:
+    r = env.call(tool, {'cluster': 'prod-c'})
+    assert (r['status'], r['reason']['code']) == ('not_found', 'not_in_inventory')
+    assert r['reason']['message'] == 'no cluster visible to this server has this name; clusters visible to this caller: prod-a, prod-b'
+    lim = env.call(tool, {'cluster': 'prod-b'}, 'prod-a-team')
+    assert lim['reason']['message'] == 'no cluster visible to this server has this name; clusters visible to this caller: prod-a'
+    assert 'prod-b' not in lim['reason']['message']
+
+
+@pytest.mark.parametrize('tool', ['datastore_usage', 'cluster_summary'])
+def test_a_cluster_not_found_names_at_most_twenty_clusters_rc17(env: Env, tool: str) -> None:
+    env.src.snap.clusters = [{'id': f'domain-c{i}', 'name': f'c-{i:02d}'} for i in range(25)] + [{'id': 'domain-cx', 'name': None}]
+    msg = env.call(tool, {'cluster': 'nope'})['reason']['message']
+    assert msg == ('no cluster visible to this server has this name; clusters visible to this caller: '
+                   + ', '.join(f'c-{i:02d}' for i in range(20)) + ' and 5 more')
+    env.src.snap.clusters = [{'id': f'domain-c{i}', 'name': f'c-{i:02d}'} for i in range(20)]
+    assert env.call(tool, {'cluster': 'nope'})['reason']['message'].endswith('c-18, c-19')
+    env.src.snap.clusters = []
+    assert env.call(tool, {'cluster': 'nope'})['reason']['message'] == \
+        'no cluster visible to this server has this name; this caller sees no cluster'
+
+
+def test_datastores_of_a_cluster_without_hosts_are_an_empty_answer_rc17(env: Env) -> None:
+    env.src.snap.clusters.append({'id': 'domain-c3', 'name': 'empty-c'})
+    r = env.call('datastore_usage', {'cluster': 'EMPTY-C'})
+    assert (r['status'], r['facts'], r['count']['value']) == ('ok', [], 0)
+
+
+WINDOW_ONLY = 'the window may be at most 31 days'
+
+
+def test_a_window_too_long_names_from_when_vcenter_keeps_events_rc17(env: Env) -> None:
+    r = env.call('recent_vm_moves', {'window': {'last': '40d'}})
+    assert (r['status'], r['reason']['code']) == ('invalid_param', 'window_too_long')
+    assert r['reason']['message'] == (f'{WINDOW_ONLY}; vCenter keeps history only from 2025-12-01T00:00:00.000Z; events '
+                                      'before that are not known')
+    # one read, of the oldest record alone; the inventory is not read
+    assert env.src.calls == [('oldest_kept', 'events')]
+    # tasks have their own retention
+    env.src.oldest_tasks = '2025-12-20T00:00:00.000Z'
+    env.src.calls.clear()
+    t = env.call('recent_tasks', {'window': {'start': '2025-11-01T00:00:00Z', 'end': '2026-01-09T00:00:00Z'}})
+    assert t['reason']['message'] == (f'{WINDOW_ONLY}; vCenter keeps history only from 2025-12-20T00:00:00.000Z; tasks '
+                                      'before that are not known')
+    assert env.src.calls == [('oldest_kept', 'tasks')]
+    env.src.oldest = None
+    assert env.call('recent_vm_moves', {'window': {'last': '40d'}})['reason']['message'] == \
+        f'{WINDOW_ONLY}; vCenter keeps no events at all'
+
+
+@pytest.mark.parametrize('tool', ['recent_vm_moves', 'recent_tasks'])
+def test_a_limited_caller_gets_the_window_refusal_as_before_without_a_read_rc17(env: Env, tool: str) -> None:
+    r = env.call(tool, {'window': {'last': '40d'}}, 'prod-a-team')
+    assert (r['reason']['code'], r['reason']['message']) == ('window_too_long', WINDOW_ONLY)
+    assert env.src.calls == []
+    assert '2025-12-01' not in json.dumps(r)
+
+
+@pytest.mark.parametrize('change', [
+    lambda s: setattr(s, 'fail', ToolError('failed', 'source_unreachable', 'synthetic')),
+    lambda s: setattr(s, 'fail', ToolError('failed', 'timeout', 'synthetic')),
+    lambda s: setattr(s, 'fail', RuntimeError('vmware_soap_session=SECRET')),
+    lambda s: setattr(s, 'oldest_read', False),
+])
+def test_a_failed_oldest_read_leaves_the_window_refusal_as_it_was_rc17(env: Env, change: Any) -> None:
+    change(env.src)
+    r = env.call('recent_vm_moves', {'window': {'last': '40d'}})
+    assert (r['status'], r['reason']['code'], r['reason']['message']) == ('invalid_param', 'window_too_long', WINDOW_ONLY)
+    assert 'SECRET' not in json.dumps(r)
+
+
+def test_a_slow_oldest_read_leaves_the_window_refusal_as_it_was_in_time_rc17() -> None:
+    e = Env(toolTimeoutMs=1000)
+    e.src.delay = 1.5
+    r = e.call('recent_vm_moves', {'window': {'last': '40d'}})
+    assert (r['status'], r['reason']['code'], r['reason']['message']) == ('invalid_param', 'window_too_long', WINDOW_ONLY)
+
+
+def test_a_refused_login_met_on_the_oldest_read_is_the_answer_rc17(env: Env) -> None:
+    env.src.refuse_during = '2026-01-09T08:00:00.000Z'
+    r = env.call('recent_vm_moves', {'window': {'last': '40d'}})
+    assert (r['status'], r['reason']['code']) == ('failed', 'source_auth_rejected')
+
+
+def test_other_window_errors_and_later_pages_read_nothing_more_rc17(env: Env) -> None:
+    r = env.call('recent_vm_moves', {'window': {'start': '2026-01-09T00:00:00', 'end': '2026-01-10T00:00:00Z'}})
+    assert r['reason']['code'] == 'invalid_window' and env.src.calls == []
+
+
+HINT = 'only VMs are looked up here; datastores are read with datastore_usage and clusters with cluster_summary'
+
+
+@pytest.mark.parametrize('tool', ['resolve_vm', 'vm_location', 'vm_state'])
+def test_a_vm_not_found_says_where_datastores_and_clusters_are_read_rc17(env: Env, tool: str) -> None:
+    for name in ('ds-a', 'prod-a'):
+        r = env.call(tool, {'vm': name})
+        assert (r['status'], r['reason']['code']) == ('not_found', 'not_in_inventory')
+        assert r['reason']['message'].endswith(f'; {HINT}') and 'says nothing' in r['reason']['message']
+    # a VM that is found has no such words
+    assert HINT not in json.dumps(env.call(tool, {'vm': 'web-01'}))
