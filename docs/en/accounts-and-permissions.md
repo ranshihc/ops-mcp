@@ -51,7 +51,7 @@ Every call runs in one `READ ONLY` transaction. Not given and never needed: `INS
 | tool | operation | queries | caller scope (`targets`) |
 |---|---|---|---|
 | `metric_stats` | one range query of the metric formula for one target; when it has no series, one instant query of the layer's presence formula | `query_range`, `query` | the target name |
-| `metric_rank` | instant queries: population count, presence count, top or bottom N (or threshold count and list), point counts of the listed targets | `query` | added to every query as a label matcher |
+| `metric_rank` | instant queries: population count, presence count, top or bottom N (or threshold count and list), point counts of the listed targets (without a layer, for a metric of several layers: these queries once per layer of the metric) | `query` | added to every query as a label matcher |
 | `target_list` | one instant query of the layer's presence formula, grouped by the target label (without a layer: one such query per layer) | `query` | added to the query as a label matcher |
 
 <a id="vmware-vcenter"></a>
