@@ -170,10 +170,11 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
       name: 'metric_rank',
       title: 'Rank targets by a metric over a window',
       description: `Top or bottom targets by the average, maximum or minimum of one metric over a window, or every target whose value is above (desc) or below (asc) a threshold. Metrics: ${metricList}. `
-        + 'Only targets with data in the window are ranked; the result says how many known targets had none.',
+        + 'Only targets with data in the window are ranked; the result says how many known targets had none. '
+        + 'Without layer, a metric of several layers is ranked across all of its layers and each row names its layer.',
       inputSchema: {
         metric: z.string().max(41),
-        layer: z.string().max(41).optional(),
+        layer: z.string().max(41).optional().describe('optional; leave out to rank every layer that has this metric'),
         window: windowInput,
         stat: z.enum(STATS).optional().describe('default avg'),
         order: z.enum(['desc', 'asc']).optional().describe('desc = highest first (default); with threshold: desc = above, asc = below'),
@@ -181,76 +182,114 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
         threshold: z.number().optional().describe('list every target past this value instead of a top N'),
       },
       async handler(args, ctx) {
-        const p = pick(cfg, args.metric, args.layer);
+        // rc.19: a metric of several layers without a layer is ranked in every layer of the metric and the rows are merged,
+        // each naming its layer. It used to be refused (layer_required): a model asked "why is it slow" sent the ranking
+        // once per layer, or three rankings at once that were all refused. With a layer (or a metric of one layer) the
+        // result is the same as before
+        const metric = oneOf(args.metric, Object.keys(cfg.metrics), 'metric');
+        const ofMetric = Object.keys(cfg.metrics[metric]!.formulas);
+        const every = args.layer === undefined && ofMetric.length > 1;
+        const ps = every ? ofMetric.map((l) => pick(cfg, metric, l)) : [pick(cfg, args.metric, args.layer)];
         const { w, g } = windowGrid(cfg, args.window);
         const stat: Stat = args.stat === undefined ? 'avg' : oneOf(args.stat, STATS, 'stat');
         const order = args.order === undefined ? 'desc' : oneOf(args.order, ['desc', 'asc'] as const, 'order');
         const topN = args.top_n === undefined ? 10 : intInRange(args.top_n, 1, cfg.maxTopN, 'top_n');
         const thr = args.threshold;
         if (thr !== undefined && (typeof thr !== 'number' || !Number.isFinite(thr))) throw new ToolError('invalid_param', 'invalid_threshold', 'threshold must be a finite number');
-        const scope = scopeMatchers(ctx, p.label);
-        // one series per target: the target's series are combined at each step (perTarget), so every count, rank
-        // and threshold below is in targets, never in raw series
-        const expr = (extra: string[] = []) => `${p.perTarget} by (${p.label}) (${finite(fill(p.formula, [...scope, ...extra].join(',')))})`;
-        const statOf = (extra: string[] = []) => `${stat}_over_time(${sub(expr(extra), g)})`;
+        // the caller's scope is checked in every layer before any query, so a caller with no scope is refused as before
+        const scoped = ps.map((p) => ({ p, scope: scopeMatchers(ctx, p.label) }));
         const t = at(g);
-        // the population is the targets with data; the roster is the targets the layer's presence formula knows. The
-        // two formulas are independent, so they are compared as sets of the target label, never as totals
-        const withData = `count_over_time(${sub(expr(), g)})`;
-        const roster = `count by (${p.label}) (max_over_time(${sub(presence(p.layer, scope), g)}))`;
-        const population = await client.instant(`count(${withData})`, t, ctx.signal);
-        const known = await client.instant(`count(${roster})`, t, ctx.signal);
-        const noData = await client.instant(`count(${roster} unless on (${p.label}) ${withData})`, t, ctx.signal);
-        const unknown = await client.instant(`count(${withData} unless on (${p.label}) ${roster})`, t, ctx.signal);
-        // targets with data at fewer than all steps, over the whole population (not only the listed ones)
-        const short = await client.instant(`count(count_over_time(${sub(expr(), g)}) < ${g.n})`, t, ctx.signal);
-        const nPop = population.length ? value(population[0]!) : 0;
-        const nKnown = known.length ? value(known[0]!) : 0;
-        const nShort = short.length ? value(short[0]!) : 0;
-        const nNoData = noData.length ? value(noData[0]!) : 0;
-        const nUnknown = unknown.length ? value(unknown[0]!) : 0;
-        let picked: Sample[];
-        let matching = nPop;
         const cmp = order === 'desc' ? '>' : '<';
-        if (thr !== undefined) {
-          const m = await client.instant(`count(${statOf()} ${cmp} ${thr})`, t, ctx.signal);
-          matching = m.length ? value(m[0]!) : 0;
-          picked = matching ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${cfg.maxSeries}, ${statOf()} ${cmp} ${thr})`, t, ctx.signal) : [];
-        } else {
-          picked = nPop ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${topN}, ${statOf()})`, t, ctx.signal) : [];
-        }
-        picked = picked.filter((s) => Number.isFinite(value(s)));
-        picked.sort((a, b) => (order === 'desc' ? value(b) - value(a) : value(a) - value(b)));
-        const names = picked.map((s) => String(s.metric?.[p.label] ?? ''));
-        const steps = new Map<string, number>();
-        if (names.length && names.every(Boolean)) {
-          const sel = anyOf(p.label, [...new Set(names)]);
-          for (const s of await client.instant(`count_over_time(${sub(expr([sel]), g)})`, t, ctx.signal)) {
-            steps.set(String(s.metric?.[p.label]), value(s));
+        const rankLayer = async ({ p, scope }: { p: Picked; scope: string[] }) => {
+          // one series per target: the target's series are combined at each step (perTarget), so every count, rank
+          // and threshold below is in targets, never in raw series
+          const expr = (extra: string[] = []) => `${p.perTarget} by (${p.label}) (${finite(fill(p.formula, [...scope, ...extra].join(',')))})`;
+          const statOf = (extra: string[] = []) => `${stat}_over_time(${sub(expr(extra), g)})`;
+          // the population is the targets with data; the roster is the targets the layer's presence formula knows. The
+          // two formulas are independent, so they are compared as sets of the target label, never as totals
+          const withData = `count_over_time(${sub(expr(), g)})`;
+          const roster = `count by (${p.label}) (max_over_time(${sub(presence(p.layer, scope), g)}))`;
+          const population = await client.instant(`count(${withData})`, t, ctx.signal);
+          const known = await client.instant(`count(${roster})`, t, ctx.signal);
+          const noData = await client.instant(`count(${roster} unless on (${p.label}) ${withData})`, t, ctx.signal);
+          const unknown = await client.instant(`count(${withData} unless on (${p.label}) ${roster})`, t, ctx.signal);
+          // targets with data at fewer than all steps, over the whole population (not only the listed ones)
+          const short = await client.instant(`count(count_over_time(${sub(expr(), g)}) < ${g.n})`, t, ctx.signal);
+          const nPop = population.length ? value(population[0]!) : 0;
+          const nKnown = known.length ? value(known[0]!) : 0;
+          const nShort = short.length ? value(short[0]!) : 0;
+          const nNoData = noData.length ? value(noData[0]!) : 0;
+          const nUnknown = unknown.length ? value(unknown[0]!) : 0;
+          let picked: Sample[];
+          let matching = nPop;
+          if (thr !== undefined) {
+            const m = await client.instant(`count(${statOf()} ${cmp} ${thr})`, t, ctx.signal);
+            matching = m.length ? value(m[0]!) : 0;
+            picked = matching ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${cfg.maxSeries}, ${statOf()} ${cmp} ${thr})`, t, ctx.signal) : [];
+          } else {
+            picked = nPop ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${topN}, ${statOf()})`, t, ctx.signal) : [];
           }
-        }
+          picked = picked.filter((s) => Number.isFinite(value(s)));
+          picked.sort((a, b) => (order === 'desc' ? value(b) - value(a) : value(a) - value(b)));
+          const names = picked.map((s) => String(s.metric?.[p.label] ?? ''));
+          const steps = new Map<string, number>();
+          if (names.length && names.every(Boolean)) {
+            const sel = anyOf(p.label, [...new Set(names)]);
+            for (const s of await client.instant(`count_over_time(${sub(expr([sel]), g)})`, t, ctx.signal)) {
+              steps.set(String(s.metric?.[p.label]), value(s));
+            }
+          }
+          if (![nPop, matching, nKnown, nShort, nNoData, nUnknown].every(Number.isSafeInteger)) throw new ToolError('failed', 'source_shape', 'Prometheus returned an unexpected count');
+          if (new Set(names).size < names.length) throw new ToolError('failed', 'source_shape', 'Prometheus returned one target twice in a ranking');
+          const rows = picked.map((s, i) => ({ target: names[i]!, layer: p.layer, v: value(s), validSteps: steps.get(names[i]!) ?? null }));
+          return { p, rows, nPop, matching, nKnown, nShort, nNoData, nUnknown };
+        };
+        // rc.19: like target_list without a layer, a layer that could not be read leaves the others listed, the result
+        // partial and the count a lower bound; no layer read (or the one asked for failed): the first layer's error
+        const read = await Promise.allSettled(scoped.map(rankLayer));
+        const failed: Array<{ layer: string; error: ToolError }> = [];
+        read.forEach((x, i) => {
+          if (x.status === 'fulfilled') return;
+          if (!(x.reason instanceof ToolError)) throw x.reason;
+          failed.push({ layer: ps[i]!.layer, error: x.reason });
+        });
+        if (failed.length === ps.length) throw failed[0]!.error;
+        const got = read.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+        const sum = (k: 'nPop' | 'matching') => got.reduce((a, x) => a + x[k], 0);
+        // merged in layer order and then by value (a stable sort), so one layer gives exactly the order it gave before
+        const merged = got.flatMap((x) => x.rows).sort((a, b) => (order === 'desc' ? b.v - a.v : a.v - b.v));
+        const listed = merged.slice(0, thr !== undefined ? cfg.maxSeries : topN);
+        const matching = sum('matching');
         const r = baseResult(init(ctx, 'query'));
-        r.facts = picked.map((s, i) => ({
-          rank: i + 1, target: names[i], [stat]: round(value(s)), unit: p.unit,
-          validSteps: steps.get(names[i]!) ?? null, expectedSteps: g.n,
+        r.facts = listed.map((x, i) => ({
+          rank: i + 1, target: x.target, ...(every ? { layer: x.layer } : {}), [stat]: round(x.v), unit: ps[0]!.unit,
+          validSteps: x.validSteps, expectedSteps: g.n,
         }));
         r.time = windowTime(w, g, null, null);
-        if (![nPop, matching, nKnown, nShort, nNoData, nUnknown].every(Number.isSafeInteger)) throw new ToolError('failed', 'source_shape', 'Prometheus returned an unexpected count');
-        if (new Set(names).size < names.length) throw new ToolError('failed', 'source_shape', 'Prometheus returned one target twice in a ranking');
+        const layersText = every ? `any of its layers (${got.map((x) => x.p.layer).join(', ')})` : null;
+        const counted = (n: number, population: string) => (failed.length ? lowerBoundCount(n, 'targets', population) : exactCount(n, 'targets', population));
         r.count = thr !== undefined
-          ? exactCount(matching, 'targets', `targets whose ${stat} is ${order === 'desc' ? 'above' : 'below'} ${thr} ${p.unit}`)
-          : exactCount(nPop, 'targets', `targets with ${p.metric} data in the window`);
-        const reasons: string[] = [];
-        if (nNoData) reasons.push(`${nNoData} of ${nKnown} targets known in layer ${p.layer} had no ${p.metric} data in the window and are not ranked`);
-        if (nUnknown) reasons.push(`${nUnknown} of ${nPop} targets with ${p.metric} data are not known in layer ${p.layer} (its presence formula does not list them); they are ranked, but metric_stats and target_list do not know them`);
-        if (nShort) reasons.push(`${nShort} of ${nPop} targets with data have it at fewer than ${g.n} steps; their values use only those steps`);
+          ? counted(matching, `targets whose ${stat} is ${order === 'desc' ? 'above' : 'below'} ${thr} ${ps[0]!.unit}${layersText ? ` in ${layersText}` : ''}`)
+          : counted(sum('nPop'), `targets with ${metric} data in the window${layersText ? ` in ${layersText}` : ''}`);
+        const reasons: string[] = failed.map((x) => `layer ${x.layer} could not be read (${x.error.message}); its targets are not ranked or counted`);
+        for (const { p, nPop, nKnown, nShort, nNoData, nUnknown } of got) {
+          if (nNoData) reasons.push(`${nNoData} of ${nKnown} targets known in layer ${p.layer} had no ${p.metric} data in the window and are not ranked`);
+          if (nUnknown) reasons.push(`${nUnknown} of ${nPop} targets with ${p.metric} data are not known in layer ${p.layer} (its presence formula does not list them); they are ranked, but metric_stats and target_list do not know them`);
+          if (nShort) reasons.push(`${every ? `in layer ${p.layer}, ` : ''}${nShort} of ${nPop} targets with data have it at fewer than ${g.n} steps; their values use only those steps`);
+        }
         r.coverage = {
           source: reasons.length ? 'partial' : 'full',
-          reason: reasons.length ? reasons.join('; ') : `every target known in layer ${p.layer} had data at every step`,
-          truncated: { ...noTruncation(), byRows: thr !== undefined && picked.length < matching },
+          reason: reasons.length ? reasons.join('; ') : `every target known in ${every ? `layers ${got.map((x) => x.p.layer).join(', ')}` : `layer ${ps[0]!.layer}`} had data at every step`,
+          truncated: { ...noTruncation(), byRows: thr !== undefined && listed.length < matching },
         };
-        if (thr !== undefined && picked.length < matching) r.limitations.push(`only the ${picked.length} most extreme of ${matching} matching targets are listed`);
-        r.limitations.push(`one value per target and step: a target with several series (e.g. one per device) is combined with ${p.perTarget}`);
+        if (thr !== undefined && listed.length < matching) r.limitations.push(`only the ${listed.length} most extreme of ${matching} matching targets are listed`);
+        r.limitations.push(`one value per target and step: a target with several series (e.g. one per device) is combined with ${ps[0]!.perTarget}`);
+        if (every) {
+          r.limitations.push(`ranked across layers ${got.map((x) => x.p.layer).join(', ')}, each with its own formula; give layer to rank one layer`);
+          const seen = new Map<string, number>(); for (const x of listed) seen.set(x.target, (seen.get(x.target) ?? 0) + 1);
+          const twice = [...seen.values()].filter((n) => n > 1).length;
+          if (twice) r.limitations.push(`${twice} of the names listed ${twice === 1 ? 'is' : 'are'} ranked in more than one layer; each layer's value is its own row`);
+        }
         r.limitations.push(stepNote(g));
         if (w.clipped) r.limitations.push('the window was cut at the current time');
         return r;

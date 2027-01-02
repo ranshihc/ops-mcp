@@ -249,6 +249,80 @@ test('prometheus-metrics tools against a fake Prometheus', async (t) => {
       assert.match(r.coverage.reason!, /1 of 2 targets with cpu data are not known in layer vm/);
     });
 
+    await t.test('rc.19 metric_rank without a layer: a metric of several layers is ranked across them, each row with its layer', async () => {
+      const schema = setup(fake).tools.metric_rank!.inputSchema as unknown as Record<string, { safeParse: (v: unknown) => { success: boolean }; description?: string }>;
+      assert.equal(schema.layer!.safeParse(undefined).success, true);
+      assert.equal(schema.layer!.description, 'optional; leave out to rank every layer that has this metric');
+      assert.match(setup(fake).tools.metric_rank!.description, /Without layer, a metric of several layers is ranked across all of its layers and each row names its layer\.$/);
+      fake.queries.length = 0;
+      // cpu: host db-01 70, web-01 50.67, web-02 20, APP-1 11, app-1 10 (idle-01 none); vm vm-c 44 (not in the roster), vm-a 33 (vm-b none)
+      const top = await call('metric_rank', { metric: 'cpu', window: HOUR, top_n: 3 });
+      assert.deepEqual(top.facts.map((x) => [x.rank, x.target, x.layer, x.avg]), [[1, 'db-01', 'host', 70], [2, 'web-01', 'host', 50.67], [3, 'vm-c', 'vm', 44]]);
+      assert.deepEqual(Object.keys(f(top)), ['rank', 'target', 'layer', 'avg', 'unit', 'validSteps', 'expectedSteps']);
+      assert.deepEqual([top.count.value, top.count.precision, top.count.population], [7, 'exact', 'targets with cpu data in the window in any of its layers (host, vm)']);
+      assert.equal(top.status, 'partial');
+      assert.match(top.coverage.reason!, /1 of 6 targets known in layer host had no cpu data/);
+      assert.match(top.coverage.reason!, /1 of 2 targets known in layer vm had no cpu data/);
+      assert.match(top.coverage.reason!, /1 of 2 targets with cpu data are not known in layer vm/);
+      assert.match(top.coverage.reason!, /in layer host, 1 of 5 targets with data have it at fewer than 60 steps/);
+      assert.ok(top.limitations.includes('ranked across layers host, vm, each with its own formula; give layer to rank one layer'));
+      assert.ok(fake.queries.some((q) => /vm_up/.test(q.params.query ?? '')) && fake.queries.some((q) => /job="node"/.test(q.params.query ?? '')), 'both layers were asked');
+      const all = await call('metric_rank', { metric: 'cpu', window: HOUR, top_n: 10 });
+      assert.deepEqual(all.facts.map((x) => x.target), ['db-01', 'web-01', 'vm-c', 'vm-a', 'web-02', 'APP-1', 'app-1']);
+      const low = await call('metric_rank', { metric: 'cpu', window: HOUR, top_n: 2, order: 'asc', stat: 'max' });
+      assert.deepEqual(low.facts.map((x) => [x.target, x.layer]), [['app-1', 'host'], ['APP-1', 'host']]);
+      // threshold: every target past it in every layer, merged by value
+      const thr = await call('metric_rank', { metric: 'cpu', window: HOUR, threshold: 30 });
+      assert.deepEqual(thr.facts.map((x) => [x.target, x.layer]), [['db-01', 'host'], ['web-01', 'host'], ['vm-c', 'vm'], ['vm-a', 'vm']]);
+      assert.deepEqual([thr.count.value, thr.count.population], [4, 'targets whose avg is above 30 % in any of its layers (host, vm)']);
+      assert.equal(thr.coverage.truncated.byRows, false);
+      // a metric of one layer, or a layer given: as before (no layer on the rows, the population of that layer)
+      const mem = await call('metric_rank', { metric: 'mem', window: HOUR, top_n: 5 });
+      assert.deepEqual(Object.keys(f(mem)), ['rank', 'target', 'avg', 'unit', 'validSteps', 'expectedSteps']);
+      assert.equal(mem.count.population, 'targets with mem data in the window');
+      const host = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, top_n: 3 });
+      assert.deepEqual(Object.keys(f(host)), ['rank', 'target', 'avg', 'unit', 'validSteps', 'expectedSteps']);
+      assert.equal(host.count.population, 'targets with cpu data in the window');
+      assert.ok(!host.limitations.some((l) => l.startsWith('ranked across layers')));
+    });
+
+    await t.test('rc.19 metric_rank without a layer: a layer that fails leaves the others ranked, partial and a lower bound; all failing is an error', async () => {
+      fake.failQuery = /vm_up/;
+      try {
+        const r = await call('metric_rank', { metric: 'cpu', window: HOUR, top_n: 10 });
+        assert.equal(r.status, 'partial');
+        assert.deepEqual(r.facts.map((x) => x.layer), ['host', 'host', 'host', 'host', 'host']);
+        assert.deepEqual([r.count.value, r.count.precision, r.count.population], [5, 'lower_bound', 'targets with cpu data in the window in any of its layers (host)']);
+        assert.match(r.coverage.reason!, /^layer vm could not be read \(.*?\); its targets are not ranked or counted;/);
+        assert.ok(!JSON.stringify(r).includes('secret-looking'), 'the source text is not echoed');
+        const one = await call('metric_rank', { metric: 'cpu', layer: 'vm', window: HOUR, top_n: 3 });
+        assert.equal(one.status, 'failed', 'a layer asked for that fails is an error, as before');
+      } finally { fake.failQuery = null; }
+      fake.failQuery = /cpu_idle/;
+      try {
+        const r = await call('metric_rank', { metric: 'cpu', window: HOUR, top_n: 3 });
+        assert.deepEqual([r.status, r.reason?.code], ['failed', 'source_error']);
+      } finally { fake.failQuery = null; }
+      // a caller with no target scope is refused before any query
+      fake.queries.length = 0;
+      const none = await call('metric_rank', { metric: 'cpu', window: HOUR }, 2);
+      assert.deepEqual([none.status, none.reason?.code], ['denied', 'scope_not_granted']);
+      assert.equal(fake.queries.length, 0);
+    });
+
+    await t.test('rc.19 metric_rank without a layer: a name ranked in two layers is two rows and is said once', async () => {
+      const { call: twin } = setup(fake, {
+        layers: {
+          host: { description: 'hosts', label: 'instance', presence: 'up{job="node",{{sel}}}' },
+          host2: { description: 'hosts again', label: 'instance', presence: 'up{job="node",{{sel}}}' },
+        },
+        metrics: { cpu: { description: 'CPU busy', unit: '%', formulas: { host: 'cpu_idle{{{sel}}}', host2: 'cpu_idle{{{sel}}}' }, perTarget: 'avg' } },
+      } as Partial<PromConfig>);
+      const r = await twin('metric_rank', { metric: 'cpu', window: HOUR, top_n: 4 });
+      assert.deepEqual(r.facts.map((x) => [x.target, x.layer]), [['db-01', 'host'], ['db-01', 'host2'], ['web-01', 'host'], ['web-01', 'host2']]);
+      assert.ok(r.limitations.includes('2 of the names listed are ranked in more than one layer; each layer\'s value is its own row'));
+    });
+
     await t.test('target_list', async () => {
       const all = await call('target_list', { layer: 'host' });
       assert.equal(all.count.value, 6); assert.equal(all.status, 'ok');
