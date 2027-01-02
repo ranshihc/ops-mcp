@@ -924,6 +924,15 @@ test('both sources: counts add up, and one source failing makes the whole a lowe
     assert.equal(r.status, 'ok');
     assert.deepEqual([r.count.value, r.count.precision], [7 + 29, 'exact']);
     assert.equal(r.coverage.targets?.queried, 2);
+    // R20-1: both summaries first, then the rows a source at a time, then the single records
+    assert.deepEqual(r.facts[0], { kind: 'source_counts', unit: 'successful logons', sources: [
+      { source: 'windows', count: 7, precision: 'exact' }, { source: 'linux', count: 29, precision: 'exact' }] });
+    assert.deepEqual(r.facts.slice(1, 3).map((f) => [f.kind, f.source]), [['logon_summary', 'windows'], ['logon_summary', 'linux']]);
+    const rows = r.facts.filter((f) => f.kind === 'logon_row');
+    assert.deepEqual(rows.slice(0, 2).map((f) => f.source), ['windows', 'linux']);
+    const at = (k: string) => r.facts.findIndex((f) => f.kind === k);
+    assert.ok(at('logon_row') < at('logon_event') || at('logon_event') === -1);
+    assert.equal(new Set(r.limitations).size, r.limitations.length, 'no sentence twice');
     // Windows searches fail, Linux works
     env.fake.opts.statusFor = (_b, path) => (path.startsWith('/winlogbeat-') ? 500 : null);
     const r2 = await env.call('logons_by_account', byAccount('jdoe'));
@@ -931,6 +940,8 @@ test('both sources: counts add up, and one source failing makes the whole a lowe
     assert.deepEqual([r2.count.value, r2.count.precision], [29, 'lower_bound']);
     assert.deepEqual([r2.coverage.targets?.failed, r2.coverage.targets?.queried], [1, 1]);
     assert.ok(r2.limitations.some((l) => /^windows: not read \(source_error\)/.test(l)));
+    // a source not read is named as failed, never as zero
+    assert.deepEqual((r2.facts[0] as any).sources, [{ source: 'windows', status: 'failed', code: 'source_error', count: null }, { source: 'linux', count: 29, precision: 'exact' }]);
     // both fail
     env.fake.opts.statusFor = null as never;
     env.fake.opts.status = 500;
@@ -958,6 +969,7 @@ test('scopes: log sources and hosts', async () => {
     assert.equal(r.status, 'partial');
     assert.deepEqual([r.count.value, r.count.precision], [7, 'lower_bound']);
     assert.deepEqual([r.coverage.targets?.asked, r.coverage.targets?.notAttempted], [2, 1]);
+    assert.deepEqual((r.facts[0] as any).sources, [{ source: 'windows', count: 7, precision: 'exact' }, { source: 'linux', status: 'not_attempted', code: 'scope_not_granted', count: null }]);
     const d = await env.call('logons_by_account', byAccount('jdoe', { source: 'linux' }), 'winonly');
     assert.deepEqual([d.status, d.reason?.code], ['denied', 'scope_not_granted']);
     // a caller limited to some hosts may not ask by account, and may ask about those hosts only

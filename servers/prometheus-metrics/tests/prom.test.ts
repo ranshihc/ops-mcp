@@ -310,6 +310,66 @@ test('prometheus-metrics tools against a fake Prometheus', async (t) => {
       assert.equal(fake.queries.length, 0);
     });
 
+    await t.test('rc.20 metric_rank: a layer is read with three queries (the formula twice, the roster once), with the same answer', async () => {
+      fake.queries.length = 0;
+      const r = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, top_n: 3 });
+      assert.equal(r.status, 'partial');
+      const qs = fake.queries.map((q) => q.params.query ?? '');
+      assert.equal(qs.length, 3);
+      assert.deepEqual(qs.map((q) => q.replace(/\(.*/, '')).sort(), ['avg_over_time', 'count by ', 'count_over_time']);
+      assert.ok(qs.every((q) => !/^(count|topk|bottomk)\((count|avg)_over_time/.test(q)), 'nothing counted or ranked in Prometheus');
+      // a threshold is the same three queries
+      fake.queries.length = 0;
+      const thr = await call('metric_rank', { metric: 'cpu', layer: 'host', window: HOUR, threshold: 40 });
+      assert.equal(fake.queries.length, 3);
+      assert.deepEqual(thr.facts.map((x) => x.target), ['db-01', 'web-01'], 'by value: db-01 70, web-01 about 50');
+      assert.equal(thr.count.value, 2);
+    });
+
+    await t.test('rc.20 metric_rank without a layer: a slow layer misses its own deadline, the other layers are still ranked', async () => {
+      const { call: quick } = setup(fake, { toolTimeoutMs: 3000 } as Partial<PromConfig>, { timeoutMs: 20_000 });
+      fake.slowQuery = /vm_up|vm=~/;
+      try {
+        const t0 = Date.now();
+        const r = await quick('metric_rank', { metric: 'cpu', window: HOUR, top_n: 10 });
+        assert.ok(Date.now() - t0 < 2900, 'answered before the tool deadline');
+        assert.equal(r.status, 'partial');
+        assert.ok(r.facts.length > 0 && r.facts.every((x) => x.layer === 'host'));
+        assert.equal(r.count.precision, 'lower_bound');
+        assert.match(r.coverage.reason!, /^layer vm could not be read \(layer vm was not read before its deadline/);
+      } finally { fake.slowQuery = null; }
+    });
+
+    await t.test('rc.20 metric_rank: a layer stalled after the headers, or cut off, fails alone; asked for, it is a source error', async () => {
+      const { call: quick } = setup(fake, { toolTimeoutMs: 3000 } as Partial<PromConfig>, { timeoutMs: 20_000 });
+      fake.stallQuery = /vm_up|vm=~/;
+      try {
+        const r = await quick('metric_rank', { metric: 'cpu', window: HOUR, top_n: 10 });
+        assert.equal(r.status, 'partial');
+        assert.ok(r.facts.length > 0 && r.facts.every((x) => x.layer === 'host'));
+        assert.equal(r.count.precision, 'lower_bound');
+        assert.match(r.coverage.reason!, /^layer vm could not be read \(layer vm was not read before its deadline/);
+        const one = await quick('metric_rank', { metric: 'cpu', layer: 'vm', window: HOUR, top_n: 3 });
+        assert.deepEqual([one.status, one.reason?.code], ['failed', 'timeout']);
+      } finally { fake.stallQuery = null; }
+      fake.cutQuery = /vm_up|vm=~/;
+      try {
+        const r = await quick('metric_rank', { metric: 'cpu', window: HOUR, top_n: 10 });
+        assert.equal(r.status, 'partial');
+        assert.ok(r.facts.length > 0 && r.facts.every((x) => x.layer === 'host'));
+        assert.match(r.coverage.reason!, /^layer vm could not be read \(the Prometheus answer broke off before its end\)/);
+        const one = await quick('metric_rank', { metric: 'cpu', layer: 'vm', window: HOUR, top_n: 3 });
+        assert.deepEqual([one.status, one.reason?.code], ['failed', 'source_unreachable']);
+      } finally { fake.cutQuery = null; }
+      // the Prometheus deadline (not the layer's) passing while the body is read
+      const { call: shortProm } = setup(fake, {}, { timeoutMs: 600 });
+      fake.stallQuery = /vm_up|vm=~/;
+      try {
+        const one = await shortProm('metric_rank', { metric: 'cpu', layer: 'vm', window: HOUR, top_n: 3 });
+        assert.deepEqual([one.status, one.reason?.code, one.reason?.message], ['failed', 'timeout', 'Prometheus did not answer in time']);
+      } finally { fake.stallQuery = null; }
+    });
+
     await t.test('rc.19 metric_rank without a layer: a name ranked in two layers is two rows and is said once', async () => {
       const { call: twin } = setup(fake, {
         layers: {

@@ -138,6 +138,43 @@ def test_vm_state_gives_state_usage_and_placement(env: Env) -> None:
     assert env.call('vm_state', {'vm': 'app'})['status'] == 'ambiguous'
 
 
+def test_vm_state_up_since_and_a_gap_to_boot_time_said_without_a_cause(env: Env) -> None:
+    # rc.20 (R20-3, Codex P1-03): upSince from uptimeSeconds; a gap of more than a day to bootTime is a number of days, no cause
+    env.src.snap.observed_at = '2027-01-02T00:00:00.000Z'
+    vm = env.src.snap.vms[0]
+    vm.update(bootTime='2026-12-15T00:00:00.000Z', uptimeSeconds=165 * 86400)
+    r = env.call('vm_state', {'vm': 'web-01'})
+    assert r['facts'][0]['upSince'] == '2026-07-21T00:00:00.000Z'
+    note = [x for x in r['limitations'] if 'upSince' in x]
+    assert note == ['bootTime is 147.0 days later than upSince (the observation time minus uptimeSeconds); vCenter records no '
+                    'restart of the guest system, so which of the two is its last start is not known: give both, each by its name']
+    vm.update(bootTime='2026-09-01T00:00:00.000Z', uptimeSeconds=3 * 86400)
+    r = env.call('vm_state', {'vm': 'web-01'})
+    assert r['facts'][0]['upSince'] == '2026-12-30T00:00:00.000Z'
+    assert any(x.startswith('bootTime is 120.0 days earlier than upSince') for x in r['limitations'])
+    # VMware Tools not running: the same sentence, still without a cause
+    vm.update(toolsRunningStatus='guestToolsNotRunning')
+    r = env.call('vm_state', {'vm': 'web-01'})
+    assert any(x.startswith('bootTime is 120.0 days earlier than upSince') for x in r['limitations'])
+    vm.update(toolsRunningStatus='guestToolsRunning')
+    # no sentence states a cause in either direction
+    for text in r['limitations']:
+        assert not any(w in text for w in ('restarted', 'changed without', 'has been running since'))
+    # within a day: no sentence
+    vm.update(bootTime='2026-12-30T02:00:00.000Z')
+    r = env.call('vm_state', {'vm': 'web-01'})
+    assert not any('upSince' in x for x in r['limitations'])
+    # not powered on, or no uptime: no upSince and no sentence
+    vm.update(uptimeSeconds=None)
+    r = env.call('vm_state', {'vm': 'web-01'})
+    assert 'upSince' not in r['facts'][0]
+    off = env.call('vm_state', {'vm': 'db (old)'})
+    assert 'upSince' not in off['facts'][0]
+    d = env.defs['vm_state'].description
+    assert 'upSince the observation time minus it (an estimate)' in d and 'neither is a record of a guest system restart' in d
+    assert 'VMware Tools)' not in d
+
+
 def test_missing_properties_make_the_result_partial_and_say_which(env: Env) -> None:
     env.src.snap.errors = [{'kind': 'vm', 'id': 'vm-101', 'property': 'guest.net', 'fault': 'NoPermission'}]
     env.src.snap.vms[0]['ipAddresses'] = []

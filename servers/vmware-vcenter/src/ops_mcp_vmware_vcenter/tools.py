@@ -328,11 +328,39 @@ class Tools:
                 'guestMemoryUsageMB', 'uptimeSeconds', 'bootTime')
         r['facts'] = [{**{k: vm.get(k) for k in keys}, 'host': h.get('name') if h else None, 'cluster': c.get('name') if c else None}]
         r['count'] = exact_count(1, 'VMs')
+        r['limitations'] += self._uptime_note(r['facts'][0], vm, view.snap.observed_at)
         if vm.get('powerState') != 'poweredOn':
             r['limitations'].append('usage figures of a VM that is not powered on are not meaningful')
         if vm.get('toolsRunningStatus') != 'guestToolsRunning':
             r['limitations'].append('VMware Tools is not running in the guest: guest host name and addresses may be missing or old')
         return self._with_errors(r, view, {vm['id']})
+
+    @staticmethod
+    def _uptime_note(fact: dict[str, Any], vm: dict[str, Any], observed_at: str) -> list[str]:
+        """rc.20 (R20-3, r2 after Codex P1-03): the start the VM uptime gives, and a gap to bootTime said as a gap.
+
+        uptimeSeconds is the VM uptime of summary.quickStats; bootTime (runtime) is when vCenter last recorded the VM
+        powering on. On the Server (probe 34_, 2027-01-02) 31 of 44 powered-on VMs had the two more than a day apart, and
+        a model given both answered "booted 18 days ago" and "up 165 days" about the same VM. upSince is the observation
+        time minus uptimeSeconds, an estimate. A gap of more than a day is said as a number of days, with no cause: one
+        snapshot holds no guest restart record and no earlier bootTime.
+        """
+        up = vm.get('uptimeSeconds')
+        if vm.get('powerState') != 'poweredOn' or not isinstance(up, int) or isinstance(up, bool) or up <= 0:
+            return []
+        since_ms = _parse_ms(observed_at) - up * 1000
+        fact['upSince'] = iso_ms(since_ms)
+        boot = vm.get('bootTime')
+        if not isinstance(boot, str):
+            return []
+        gap = _parse_ms(boot) - since_ms
+        if abs(gap) <= 86_400_000:
+            return []
+        days = round(abs(gap) / 86_400_000, 1)
+        order = 'later' if gap > 0 else 'earlier'
+        # the sentence names the fields, not their times: a caller that shows times in another zone converts the fields
+        return [f'bootTime is {days} days {order} than upSince (the observation time minus uptimeSeconds); vCenter records no '
+                'restart of the guest system, so which of the two is its last start is not known: give both, each by its name']
 
     async def vm_location(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         api = 'PropertyCollector'
@@ -1189,7 +1217,9 @@ class Tools:
                _obj({'vm': vm}, ['vm']), self.resolve_vm),
             mk('vm_state', 'Current state of one VM',
                'Power, connection and health state, VMware Tools, guest name and addresses, configured CPU and memory, '
-               'current usage and uptime of one VM, with its host and cluster, as vCenter sees it now.',
+               'current usage and uptime of one VM, with its host and cluster, as vCenter sees it now. uptimeSeconds is the VM '
+               'uptime vCenter reports and upSince the observation time minus it (an estimate); bootTime is when vCenter last '
+               'recorded the VM powering on. The two can be weeks apart, and neither is a record of a guest system restart.',
                _obj({'vm': vm}, ['vm']), self.vm_state),
             mk('vm_location', 'Where a VM runs now',
                'The host, cluster and datastores of one VM now. For earlier placements use recent_vm_moves (vCenter events) '

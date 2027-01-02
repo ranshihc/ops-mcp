@@ -110,6 +110,15 @@ test('host_events: every host, all sources: counts by level, host and group, exa
     assert.deepEqual([r.count.value, r.count.precision], [10, 'exact']);
     const w = one(r, 'event_summary', 'windows');
     assert.equal(w.events, 4);
+    // R20-1: every source's summary before any list; the host rows a source at a time; examples last
+    // Codex P1-02: first a short row with the count of every source, then the summaries
+    assert.deepEqual(r.facts[0], { kind: 'source_counts', unit: 'events', sources: [
+      { source: 'windows', count: 4, precision: 'exact' }, { source: 'linux', count: 3, precision: 'exact' }, { source: 'esxi', count: 3, precision: 'exact' }] });
+    assert.deepEqual(r.facts.slice(1, 4).map((f) => [f.kind, f.source]), [['event_summary', 'windows'], ['event_summary', 'linux'], ['event_summary', 'esxi']]);
+    assert.deepEqual(r.facts.filter((f) => f.kind === 'event_host').slice(0, 2).map((f) => f.source), ['windows', 'linux']);
+    const firstEx = r.facts.findIndex((f) => f.kind === 'event_example');
+    assert.ok(firstEx > 0 && r.facts.slice(firstEx).every((f) => f.kind === 'event_example'));
+    assert.equal(new Set(r.limitations).size, r.limitations.length, 'no sentence twice');
     assert.deepEqual(w.byLevel.map((x: any) => [x.level, x.count]).sort(), [['error', 3], ['warning', 1]]);
     assert.deepEqual(of(r, 'event_host', 'windows').map((x) => [x.host, x.count, x.levels.error, x.levels.warning]), [['web-01', 3, 2, 1], ['db-01', 1, 1, 0]]);
     assert.deepEqual(of(r, 'event_group', 'windows').map((x) => [x.key, x.count]).sort(), [['Disk', 3], ['Service Control Manager', 1]]);
@@ -136,6 +145,7 @@ test('host_events: named hosts (any case, first label of a longer name), a level
   try {
     const r = await env.call('host_events', events({ hosts: ['WEB-01'], levels: ['error'], source: 'windows' }));
     assert.deepEqual([r.status, r.count.value, r.count.precision], ['ok', 3, 'exact']);
+    assert.equal(of(r, 'source_counts').length, 0, 'one source: no row of counts');
     assert.equal(of(r, 'event_host').length, 0);
     assert.equal(of(r, 'event_coverage').length, 0);
     const two = await env.call('host_events', events({ hosts: ['web-01', 'db-01'], levels: ['error'], source: 'windows' }));

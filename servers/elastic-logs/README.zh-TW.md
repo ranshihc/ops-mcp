@@ -18,6 +18,8 @@
 
 `account` 是登入名稱：`jdoe`、`DOMAIN\jdoe` 或 `jdoe@example.local`。`window` 是 `{ "last": "24h" }` 或 `{ "start": ..., "end": ... }`（ISO 8601，要有時區），最長 `maxWindowDays`。登入類 tool 的 `source` 是 `windows`、`linux` 或 `both`（預設），`host_events` 的是 `windows`、`linux`、`esxi` 或 `all`（預設）。`hosts` 是最多 20 個主機名稱或 IPv4 位址的清單；不給就是所有主機。`levels` 是 `error`、`warning` 或兩者。`kinds` 是 `lockout`、`failed_logon`、`password_change`、`password_reset`、`disabled`、`enabled` 的任意組合。
 
+讀好幾個來源的回答（rc.20）先放每個來源的摘要，再把各清單的列（主機、群組、帳號、位址）依來源輪流一列一列放，最後同樣輪流放單筆紀錄（範例、Linux 登入紀錄）；同一個來源內的順序不變。從上往下讀的呼叫端，會先看到每個來源，而不是先看完某一個來源的長清單。好幾個來源都會說的同一句話只說一次。
+
 <a id="read-only"></a>
 ## 它對 Elasticsearch 送什麼
 
