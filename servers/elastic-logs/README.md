@@ -18,6 +18,8 @@ Read-only MCP server for logs held in Elasticsearch. It answers who logged on wh
 
 `account` is a sign-in name: `jdoe`, `DOMAIN\jdoe` or `jdoe@example.local`. `window` is `{ "last": "24h" }` or `{ "start": ..., "end": ... }` (ISO 8601 with a zone), at most `maxWindowDays` long. `source` is `windows`, `linux` or `both` (the default) for the logon tools, and `windows`, `linux`, `esxi` or `all` (the default) for `host_events`. `hosts` is a list of up to 20 host names or IPv4 addresses; leave it out for every host. `levels` is `error`, `warning` or both. `kinds` is any of `lockout`, `failed_logon`, `password_change`, `password_reset`, `disabled`, `enabled`.
 
+An answer of several sources (rc.20) gives the summaries of every source first, then the rows of the lists (hosts, groups, accounts, addresses) one source after the other, a row at a time, then the single records (examples, Linux logon records) in the same way; within a source the order is kept. A caller that reads from the top sees every source before it sees a long list of one. A sentence that several sources would repeat is given once.
+
 <a id="read-only"></a>
 ## What it sends to Elasticsearch
 

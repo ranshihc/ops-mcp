@@ -14,6 +14,7 @@ import { guardRefusal, type Deadline, type EsClient, type EsPage } from './clien
 import type { ElasticConfig } from './config.ts';
 import { assembleEvents, eventBody, eventPlan, failedEventPart, type EventAsk, type EventPages, type EventPart, type EventRules, type EventSource, type Level } from './events.ts';
 import { parseAccount } from './logons.ts';
+import { mergeFacts, sourceCounts, uniqueLines } from './merge.ts';
 import { assembleVmotion, vmotionBody, vmotionEarliestBody, type VmotionAsk } from './vmotion.ts';
 
 const SYSTEM = 'elasticsearch';
@@ -47,7 +48,8 @@ export function eventTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
         : errorResult(init(ctx), 'failed', 'source_all_failed', `every log source failed: ${parts.map((p) => `${p.source}: ${p.error?.code}`).join(', ')}`);
     }
     const r = baseResult(init(ctx));
-    for (const p of usable) r.facts.push(...p.facts);
+    const counts = sourceCounts(parts, denied, unit);
+    r.facts.push(...(counts ? [counts] : []), ...mergeFacts(usable.map((p) => p.facts)));
     const failed = parts.length - usable.length;
     const known = usable.filter((p) => p.count.value !== null);
     const total = known.reduce((n, p) => n + (p.count.value as number), 0);
@@ -71,6 +73,7 @@ export function eventTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
     for (const p of usable) r.limitations.push(...p.limitations);
     r.limitations.push(...extra);
     if (pw.clipped) r.limitations.push('the requested end is in the future; the window ends now');
+    r.limitations.splice(0, r.limitations.length, ...uniqueLines(r.limitations));
     const lasts = usable.map((p) => p.lastAt).filter((t): t is string => !!t).sort();
     r.time = { kind: 'window', window: { requested: pw.requested, effective: pw.effective, timezone: 'UTC' }, dataRange: { first: null, last: lasts.length ? (lasts[lasts.length - 1] as string) : null } };
     return settleStatus(r);

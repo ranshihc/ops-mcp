@@ -8,7 +8,7 @@ import { baseResult, errorResult, exactCount, lowerBoundCount, noTruncation, not
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import type { PromClient, Sample } from './client.ts';
 import type { PromConfig } from './config.ts';
-import { anyOf, dur, fill, finite, globsSelector, grid, ieq, round, seriesStats, stepFor, type Grid } from './promql.ts';
+import { dur, fill, finite, globsSelector, grid, ieq, round, seriesStats, stepFor, type Grid } from './promql.ts';
 
 const SYSTEM = 'prometheus';
 const SCOPE = 'targets';
@@ -199,46 +199,51 @@ export function promTools(cfg: PromConfig, client: PromClient): ToolDef[] {
         // the caller's scope is checked in every layer before any query, so a caller with no scope is refused as before
         const scoped = ps.map((p) => ({ p, scope: scopeMatchers(ctx, p.label) }));
         const t = at(g);
-        const cmp = order === 'desc' ? '>' : '<';
+        // rc.20 (R20-2): a layer is read with three queries at once instead of up to seven one after the other. The costly
+        // part is the subquery of the layer's formula over the window (for 7 days 2016 steps, for cpu one rate per core);
+        // it used to be evaluated five times (population, targets with data at fewer steps, the two set differences and the
+        // ranking). Now it is evaluated twice, each returning one value per target: the steps with data and the statistic.
+        // The counts, the set differences and the ranking are worked out here from those, with the same result.
+        // Each layer also has its own deadline, a little before the tool's: a slow layer fails alone (the others are still
+        // listed and the result is partial) instead of the tool deadline failing every layer.
+        const layerDeadline = () => AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.max(1000, ctx.remainingMs() - 1500))]);
         const rankLayer = async ({ p, scope }: { p: Picked; scope: string[] }) => {
+          const signal = layerDeadline();
           // one series per target: the target's series are combined at each step (perTarget), so every count, rank
           // and threshold below is in targets, never in raw series
-          const expr = (extra: string[] = []) => `${p.perTarget} by (${p.label}) (${finite(fill(p.formula, [...scope, ...extra].join(',')))})`;
-          const statOf = (extra: string[] = []) => `${stat}_over_time(${sub(expr(extra), g)})`;
+          const expr = () => `${p.perTarget} by (${p.label}) (${finite(fill(p.formula, scope.join(',')))})`;
           // the population is the targets with data; the roster is the targets the layer's presence formula knows. The
           // two formulas are independent, so they are compared as sets of the target label, never as totals
-          const withData = `count_over_time(${sub(expr(), g)})`;
-          const roster = `count by (${p.label}) (max_over_time(${sub(presence(p.layer, scope), g)}))`;
-          const population = await client.instant(`count(${withData})`, t, ctx.signal);
-          const known = await client.instant(`count(${roster})`, t, ctx.signal);
-          const noData = await client.instant(`count(${roster} unless on (${p.label}) ${withData})`, t, ctx.signal);
-          const unknown = await client.instant(`count(${withData} unless on (${p.label}) ${roster})`, t, ctx.signal);
-          // targets with data at fewer than all steps, over the whole population (not only the listed ones)
-          const short = await client.instant(`count(count_over_time(${sub(expr(), g)}) < ${g.n})`, t, ctx.signal);
-          const nPop = population.length ? value(population[0]!) : 0;
-          const nKnown = known.length ? value(known[0]!) : 0;
-          const nShort = short.length ? value(short[0]!) : 0;
-          const nNoData = noData.length ? value(noData[0]!) : 0;
-          const nUnknown = unknown.length ? value(unknown[0]!) : 0;
-          let picked: Sample[];
+          const [withData, statRows, roster] = await Promise.all([
+            client.instant(`count_over_time(${sub(expr(), g)})`, t, signal),
+            client.instant(`${stat}_over_time(${sub(expr(), g)})`, t, signal),
+            client.instant(`count by (${p.label}) (max_over_time(${sub(presence(p.layer, scope), g)}))`, t, signal),
+          ]).catch((e: unknown) => {
+            if (e instanceof ToolError && e.code === 'timeout' && signal.aborted && !ctx.signal.aborted) {
+              throw new ToolError('failed', 'timeout', `layer ${p.layer} was not read before its deadline (Prometheus was too slow for this window)`);
+            }
+            throw e;
+          });
+          const nameOf = (s: Sample) => String(s.metric?.[p.label] ?? '');
+          const steps = new Map<string, number>(withData.map((s) => [nameOf(s), value(s)]));
+          const known = new Set(roster.map(nameOf));
+          if (steps.size < withData.length || known.size < roster.length) throw new ToolError('failed', 'source_shape', 'Prometheus returned one target twice');
+          const nPop = withData.length;
+          const nKnown = known.size;
+          const nShort = withData.filter((s) => value(s) < g.n).length;
+          const nNoData = [...known].filter((k) => !steps.has(k)).length;
+          const nUnknown = [...steps.keys()].filter((k) => !known.has(k)).length;
+          // a target with no finite statistic is not ranked (as topk/bottomk of a comparison would not list it)
+          let pool = statRows.filter((s) => Number.isFinite(value(s)));
           let matching = nPop;
           if (thr !== undefined) {
-            const m = await client.instant(`count(${statOf()} ${cmp} ${thr})`, t, ctx.signal);
-            matching = m.length ? value(m[0]!) : 0;
-            picked = matching ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${cfg.maxSeries}, ${statOf()} ${cmp} ${thr})`, t, ctx.signal) : [];
-          } else {
-            picked = nPop ? await client.instant(`${order === 'desc' ? 'topk' : 'bottomk'}(${topN}, ${statOf()})`, t, ctx.signal) : [];
+            pool = pool.filter((s) => (order === 'desc' ? value(s) > thr : value(s) < thr));
+            matching = pool.length;
           }
-          picked = picked.filter((s) => Number.isFinite(value(s)));
-          picked.sort((a, b) => (order === 'desc' ? value(b) - value(a) : value(a) - value(b)));
-          const names = picked.map((s) => String(s.metric?.[p.label] ?? ''));
-          const steps = new Map<string, number>();
-          if (names.length && names.every(Boolean)) {
-            const sel = anyOf(p.label, [...new Set(names)]);
-            for (const s of await client.instant(`count_over_time(${sub(expr([sel]), g)})`, t, ctx.signal)) {
-              steps.set(String(s.metric?.[p.label]), value(s));
-            }
-          }
+          // by value, ties by name so the same data always gives the same order
+          pool.sort((a, b) => (order === 'desc' ? value(b) - value(a) : value(a) - value(b)) || (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : 0));
+          const picked = pool.slice(0, thr !== undefined ? cfg.maxSeries : topN);
+          const names = picked.map(nameOf);
           if (![nPop, matching, nKnown, nShort, nNoData, nUnknown].every(Number.isSafeInteger)) throw new ToolError('failed', 'source_shape', 'Prometheus returned an unexpected count');
           if (new Set(names).size < names.length) throw new ToolError('failed', 'source_shape', 'Prometheus returned one target twice in a ranking');
           const rows = picked.map((s, i) => ({ target: names[i]!, layer: p.layer, v: value(s), validSteps: steps.get(names[i]!) ?? null }));

@@ -49,7 +49,17 @@ export function promClient(cfg: PromConfig, fetchImpl: Fetch = directFetch): Pro
     }
     const len = Number(res.headers.get('content-length') ?? 0);
     if (len > cfg.prometheus.maxResponseBytes) throw new ToolError('failed', 'source_response_too_large', 'the Prometheus response is too large; use a shorter window or a narrower scope');
-    const buf = Buffer.from(await res.arrayBuffer());
+    // rc.20 (Codex P1-01): the body is read under the same deadlines as the headers. A deadline that passes while the body
+    // is read, or an answer that breaks off, is a source error like one before the headers, never an unexpected error
+    // (which would drop the layers of a ranking that were read)
+    let buf: Buffer;
+    try {
+      buf = Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      if (timeout.aborted || (e as Error)?.name === 'TimeoutError') throw new ToolError('failed', 'timeout', 'Prometheus did not answer in time');
+      if (signal.aborted) throw new ToolError('failed', 'timeout', 'the tool deadline passed');
+      throw new ToolError('failed', 'source_unreachable', 'the Prometheus answer broke off before its end');
+    }
     if (buf.length > cfg.prometheus.maxResponseBytes) throw new ToolError('failed', 'source_response_too_large', 'the Prometheus response is too large; use a shorter window or a narrower scope');
     let body: { status?: string; errorType?: string; error?: string; data?: { resultType?: string; result?: unknown[] } };
     try {

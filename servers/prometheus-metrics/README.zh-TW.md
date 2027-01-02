@@ -25,6 +25,8 @@
 
 `metric_rank` 排的是目標，不是原始序列：每個時間點先把同一個目標的多條序列（例如每顆磁碟一條）依該指標的 `perTarget` 合併（預設 `max`，也可以是 `min`、`avg`、`sum`），再對整個時間窗取統計值。所有計數的單位都是目標。涵蓋範圍看的是所有有資料的目標，不論有沒有被列出：其中任何一個缺時間點，結果就是 `partial`。layer 已知的目標（存在公式）與有資料的目標是以目標標籤逐一比對，不是比總數：已知但沒資料的目標，以及有資料但 layer 不認得的目標，都會讓結果成為 `partial`，原因裡寫出各有幾個。`metric_stats` 仍會把單一目標的每條序列連同標籤分別列出。沒給 `layer` 時，`metric_stats` 會逐一問這項指標的每個 layer 在時間窗內認不認得這個目標（每個 layer 一個很小的存在查詢，限在呼叫端範圍內）：只有一個認得就用它，並用限制說明；都不認得回 `not_found` / `unknown_target`；好幾個認得回 `invalid_param` / `layer_required`，只列出認得的那幾個。沒給 `layer` 時，多個 layer 的指標由 `metric_rank` 在它的每個 layer 各排一次，依數值合併，每列註明 layer；計數是各 layer 加總，涵蓋原因分別寫出各 layer 的缺漏。有 layer 讀不到時，其他 layer 照樣排名，結果為 `partial`，計數是下限。給了 `layer`，或指標只有一個 layer 時，列上沒有 layer 欄，和以前相同。
 
+`metric_rank` 的每個 layer 用三個同時送出的查詢讀取（rc.20）：layer 公式對整個時間窗算兩次，一次得到每個目標有資料的時間點數，一次得到每個目標的統計值，再加一次存在公式。計數、兩個集合比對、門檻與排名都由這些結果算出，和以前的七個查詢結果相同（同值時依名稱排序）。每個 layer 也有自己的期限，比整個 tool 早 1.5 秒：Prometheus 來不及回答的 layer 單獨失敗（`timeout`），其他 layer 照樣排名，結果為 `partial`，計數是下限。
+
 <a id="configuration"></a>
 ## 設定
 

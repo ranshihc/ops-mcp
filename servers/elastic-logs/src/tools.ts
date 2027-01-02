@@ -10,6 +10,7 @@ import { baseResult, errorResult, exactCount, lowerBoundCount, settleStatus, typ
 import type { ToolContext, ToolDef } from '../../../shared/src/server.ts';
 import { guardRefusal, type Deadline, type EsClient, type EsPage } from './client.ts';
 import type { ElasticConfig } from './config.ts';
+import { mergeFacts, sourceCounts, uniqueLines } from './merge.ts';
 import {
   assembleFromHost, assembleLinux, assembleWindows, buckets, failedPart, hostAddresses, lastSort, linObserveBody, linPageBody, parseAccount, readDone,
   winFromHostBody, winHostIpsBody, winMainBody, winNamesBody, winObserveBody,
@@ -166,11 +167,12 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
         : errorResult(init(ctx), 'failed', 'source_all_failed', `every log source failed: ${parts.map((p) => `${p.source}: ${p.error?.code}`).join(', ')}`);
     }
     const r = baseResult(init(ctx));
-    for (const p of usable) r.facts.push(...p.facts);
+    const unit = 'successful logons';
+    const counts = sourceCounts(parts, denied, unit);
+    r.facts.push(...(counts ? [counts] : []), ...mergeFacts(usable.map((p) => p.facts)));
     const failed = parts.length - usable.length;
     const known = usable.filter((p) => p.count.value !== null);
     const total = known.reduce((n, p) => n + (p.count.value as number), 0);
-    const unit = 'successful logons';
     const population = usable.map((p) => (p.source === 'windows' ? 'Windows: logon types of a person (not network logons, not system or computer accounts)' : 'Linux: sshd accepted logins')).join('; ') + (direction === 'all_hosts' ? '; every host in the window' : '');
     const allExact = failed === 0 && denied.length === 0 && known.length === usable.length && usable.every((p) => p.count.precision === 'exact');
     r.count = known.length ? (allExact ? exactCount(total, unit, population) : lowerBoundCount(total, unit, population)) : { value: null, precision: 'unknown', unit };
@@ -194,6 +196,7 @@ export function logonTools(cfg: ElasticConfig, client: EsClient): ToolDef[] {
     for (const p of usable) r.limitations.push(...p.limitations);
     if (pw.clipped) r.limitations.push('the requested end is in the future; the window ends now');
     r.limitations.push('A count is of the records the log sources hold for the window; a host that sends no logs shows no logons, which is not proof that nobody logged on');
+    r.limitations.splice(0, r.limitations.length, ...uniqueLines(r.limitations));
     const lasts = usable.map((p) => p.lastAt).filter((t): t is string => !!t).sort();
     r.time = { kind: 'window', window: { requested: pw.requested, effective: pw.effective, timezone: 'UTC' }, dataRange: { first: null, last: lasts.length ? (lasts[lasts.length - 1] as string) : null } };
     return settleStatus(r);
